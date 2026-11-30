@@ -75,26 +75,70 @@ The endpoint URL the app polls is set in `tauri.conf.json` →
 `plugins.updater.endpoints`. On next launch, installed apps check it, and
 **Check for Updates…** (app menu) triggers it on demand.
 
-## 5. Code signing (optional, removes the SmartScreen warning)
+## 5. Code signing (required: Smart App Control blocks unsigned builds)
 
-Until the installer is Authenticode-signed, Windows shows "Unknown publisher".
-When you have a cert, add a `windows` block under `bundle` in
-`src-tauri/tauri.conf.json` (omit it entirely otherwise — an empty thumbprint
-still makes the build invoke `signtool` and fail):
+Unsigned, the installer and the app are **blocked outright** by Smart App
+Control on new Windows 11 PCs ("Smart App Control blocked an app that may be
+unsafe", with no "Run anyway"). Elsewhere, SmartScreen shows "Unknown
+publisher". Smart App Control checks every `.exe` and `.dll` a process loads,
+not only the installer, so the app exe, the uninstaller, NSIS plugins and the
+bundled Quinny binaries all need signatures.
 
-```json
-"bundle": {
-  "windows": {
-    "certificateThumbprint": "YOUR_CERT_SHA1_THUMBPRINT",
-    "digestAlgorithm": "sha256",
-    "timestampUrl": "http://timestamp.digicert.com"
-  }
-}
+CI signs with **Azure Artifact Signing** (formerly Trusted Signing). This is
+separate from the updater key in section 0.
+
+### One-time Azure setup (owner)
+
+1. **Subscription:** a paid Azure subscription (free/trial/sponsored ones are
+   refused). Register the `Microsoft.CodeSigning` resource provider.
+2. **Signing account:** create an *Artifact Signing account* (Basic tier is
+   enough). Note its region; the endpoint must match it, e.g.
+   `https://eus.codesigning.azure.net` for East US.
+3. **Identity validation:** create a *Public Trust* identity validation on the
+   account. Individuals: US/Canada only, billing account type "Individual".
+   Organizations: more countries; Microsoft verifies the business. This can
+   take days. Nothing can be signed until it is approved.
+4. **Certificate profile:** create a *Public Trust* certificate profile linked
+   to that validation. Note its name.
+5. **CI identity:** create an app registration (Entra ID). Add a federated
+   credential for GitHub Actions: org/user `Xavierhuang`, repo
+   `lingcodebaby_windows`, entity "Tag", pattern `v*`. Add a second one for
+   branch `main` if you also run the workflow by hand from main.
+6. **Permission:** on the signing account, give that app registration the role
+   **Artifact Signing Certificate Profile Signer**.
+7. **Repo variables** (Settings → Secrets and variables → Actions → Variables,
+   *not* secrets): `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+   `AZURE_SUBSCRIPTION_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`,
+   `AZURE_SIGNING_PROFILE`.
+
+That's all. No certificate or password lives in GitHub; the job logs in with
+OIDC.
+
+### What the workflow does
+
+When `AZURE_SIGNING_ACCOUNT` is set, each Windows job:
+1. Logs in to Azure (OIDC).
+2. Installs .NET 10 and the `Microsoft.ArtifactSigning.Client` signtool plugin.
+3. Signs every not-yet-signed `.exe`/`.dll`/`.pyd` under
+   `src-tauri/binaries/{quinny,claude}`. `claude.exe` and the Python DLL are
+   already signed and are left alone.
+4. Hands Tauri a CI-only `signCommand` (`scripts/sign-windows.ps1`), so the app
+   exe, NSIS plugins, uninstaller and installer are signed during the build.
+   The updater `.sig` is then computed over the signed bytes.
+5. Fails if any shipped binary isn't validly signed. The release stays a draft.
+
+When it isn't set, the build still runs and warns that the Windows installers
+are unsigned. Local builds never sign; `tauri.conf.json` has no signing block.
+
+### Check a downloaded installer
+
+```powershell
+Get-AuthenticodeSignature .\LingCodeBaby_<ver>_x64-setup.exe | Format-List Status, SignerCertificate
 ```
 
-The cert must be in the Windows certificate store, or use
-`"signCommand"` for a custom signer. Then rebuild — no other change needed.
-(This is separate from the updater key above.)
+`Status` must be `Valid`. To test against Smart App Control's rules without its
+reputation lookup, use Microsoft's evaluation-mode policy ("Test your app with
+Smart App Control" on Microsoft Learn).
 
 ## Linux build (run on Linux or WSL — not possible from Windows)
 

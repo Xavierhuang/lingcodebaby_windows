@@ -15,6 +15,22 @@
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  the key password (lcb-updater-2026)
 # GITHUB_TOKEN is provided automatically.
 #
+# Windows Authenticode signing (Azure Artifact Signing, formerly Trusted
+# Signing). Without it Smart App Control blocks the installer and the app on
+# new Windows 11 PCs, with no "Run anyway". Repo VARIABLES (not secrets — none
+# of these are sensitive; login is OIDC, no client secret is stored):
+#   AZURE_CLIENT_ID         app registration with a federated credential for
+#                           this repo, holding the "Artifact Signing Certificate
+#                           Profile Signer" role on the signing account
+#   AZURE_TENANT_ID
+#   AZURE_SUBSCRIPTION_ID
+#   AZURE_SIGNING_ENDPOINT  regional endpoint, e.g. https://eus.codesigning.azure.net
+#   AZURE_SIGNING_ACCOUNT   Artifact Signing account name
+#   AZURE_SIGNING_PROFILE   certificate profile name
+# Signing turns on when AZURE_SIGNING_ACCOUNT is set, and from then on every
+# Windows build fails rather than publish an unsigned binary. Unset, the build
+# still runs and warns that the Windows installers are unsigned.
+#
 # Optional repo secret:
 #   QUINNY_SOURCE_REPO  git URL of a Quinny fork carrying the WAF-neutral UA
 #                       + ANTHROPIC_AUTH_TOKEN patches (see
@@ -73,6 +89,7 @@ jobs:
     needs: create-release
     permissions:
       contents: write
+      id-token: write   # OIDC login to Azure for Windows code signing
     # Promote secrets to job env so `if:` conditions can gate on them.
     # (GitHub Actions doesn't allow direct `secrets.*` refs inside if-expressions.)
     env:
@@ -156,6 +173,85 @@ jobs:
           # Each Windows job fetches its own architecture, so arm64 runs native.
           pwsh -File scripts/fetch-claude-windows.ps1 -Arch ${{ matrix.claude-arch }}
 
+      # --- Windows code signing (Azure Artifact Signing) -----------------------
+      - name: Warn that Windows code signing is not configured
+        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT == ''
+        shell: bash
+        run: |
+          echo "::warning::AZURE_SIGNING_ACCOUNT is not set: this Windows installer is UNSIGNED and Smart App Control will block it. See RELEASE.md section 5."
+
+      - name: Azure login (OIDC)
+        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install .NET 10 (Artifact Signing client)
+        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set up Artifact Signing
+        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        shell: pwsh
+        env:
+          ARTIFACT_SIGNING_CLIENT_VERSION: "1.0.151"
+          SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SIGNING_ENDPOINT -or -not $env:SIGNING_PROFILE) {
+            throw "AZURE_SIGNING_ENDPOINT and AZURE_SIGNING_PROFILE must be set alongside AZURE_SIGNING_ACCOUNT."
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $v = $env:ARTIFACT_SIGNING_CLIENT_VERSION
+          $nupkg = Join-Path $dir 'client.zip'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$v/microsoft.artifactsigning.client.$v.nupkg" -OutFile $nupkg
+          Expand-Archive -Path $nupkg -DestinationPath $dir -Force
+          $dlib = Join-Path $dir 'bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path $dlib)) { throw "Azure.CodeSigning.Dlib.dll not found in client $v" }
+
+          $metadata = Join-Path $dir 'metadata.json'
+          @{ Endpoint = $env:SIGNING_ENDPOINT
+             CodeSigningAccountName = $env:SIGNING_ACCOUNT
+             CertificateProfileName = $env:SIGNING_PROFILE } | ConvertTo-Json | Set-Content -Path $metadata -Encoding utf8
+
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe not found in the Windows SDK" }
+
+          # Tauri calls this once per file it signs. Written here, not committed
+          # to tauri.conf.json, so local builds without Azure keep working.
+          $script = (Join-Path $env:GITHUB_WORKSPACE 'scripts\sign-windows.ps1')
+          $overlay = Join-Path $dir 'tauri.signing.json'
+          @{ bundle = @{ windows = @{ signCommand = @{
+               cmd = 'pwsh'; args = @('-NoProfile', '-File', $script, '%1') } } } } |
+            ConvertTo-Json -Depth 6 | Set-Content -Path $overlay -Encoding utf8
+
+          "SIGNTOOL=$($signtool.FullName)"         | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "ARTIFACT_SIGNING_DLIB=$dlib"            | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "ARTIFACT_SIGNING_METADATA=$metadata"    | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "TAURI_SIGN_ARGS=--config $($overlay -replace '\\','/')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "signtool: $($signtool.FullName)"
+
+      - name: Sign bundled Quinny and Claude binaries
+        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          # Tauri ships these as resources and never signs them. Sign every
+          # .exe/.dll/.pyd that isn't already validly signed (claude.exe and
+          # python3*.dll arrive signed by Anthropic / the PSF — leave those).
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Recurse -File src-tauri/binaries/quinny, src-tauri/binaries/claude -Include *.exe, *.dll, *.pyd |
+            Where-Object { (Get-AuthenticodeSignature -FilePath $_.FullName).Status -ne 'Valid' }
+          Write-Host "$($files.Count) unsigned binaries to sign"
+          if ($files) { pwsh -NoProfile -File scripts/sign-windows.ps1 @($files.FullName) }
+
       - name: Build Quinny (Linux)
         if: startsWith(matrix.platform, 'ubuntu')
         run: |
@@ -173,4 +269,28 @@ jobs:
           # platform into the one latest.json already on that release.
           releaseId: ${{ needs.create-release.outputs.release_id }}
           includeUpdaterJson: true
-          args: ${{ matrix.args }}
+          # TAURI_SIGN_ARGS is "--config <overlay with signCommand>" on signed
+          # Windows builds and empty everywhere else.
+          args: ${{ matrix.args }} ${{ env.TAURI_SIGN_ARGS }}
+
+      # tauri-action has already uploaded into the DRAFT release by now; failing
+      # here keeps that draft from being published with an unsigned binary.
+      - name: Verify every shipped Windows binary is signed
+        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $triple = '${{ matrix.rust-targets }}'
+          $release = "src-tauri/target/$triple/release"
+          $check = @(Get-ChildItem "$release/bundle/nsis/*-setup.exe") + @(Get-Item "$release/lingcodebaby.exe") +
+                   @(Get-ChildItem -Recurse -File src-tauri/binaries/quinny, src-tauri/binaries/claude -Include *.exe, *.dll, *.pyd)
+          $bad = $check | Where-Object { (Get-AuthenticodeSignature -FilePath $_.FullName).Status -ne 'Valid' }
+          $check | ForEach-Object {
+            $sig = Get-AuthenticodeSignature -FilePath $_.FullName
+            "{0,-8} {1}  [{2}]" -f $sig.Status, $_.Name, $sig.SignerCertificate.Subject
+          } | Select-Object -First 15
+          if ($bad) {
+            $bad | ForEach-Object { Write-Host "::error::unsigned: $($_.FullName)" }
+            throw "$($bad.Count) shipped Windows binaries are not validly signed."
+          }
+          Write-Host "All $($check.Count) Windows binaries are validly signed."
