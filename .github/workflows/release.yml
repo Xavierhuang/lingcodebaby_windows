@@ -20,10 +20,10 @@
 # new Windows 11 PCs, with no "Run anyway". Repo VARIABLES (not secrets — none
 # of these are sensitive; login is OIDC, no client secret is stored):
 #   AZURE_CLIENT_ID         app registration with a federated credential for
-#                           this repo, holding the "Artifact Signing Certificate
-#                           Profile Signer" role on the signing account
+#                           this repo's `release` environment, holding the
+#                           "Artifact Signing Certificate Profile Signer" role
+#                           on the signing account
 #   AZURE_TENANT_ID
-#   AZURE_SUBSCRIPTION_ID
 #   AZURE_SIGNING_ENDPOINT  regional endpoint, e.g. https://eus.codesigning.azure.net
 #   AZURE_SIGNING_ACCOUNT   Artifact Signing account name
 #   AZURE_SIGNING_PROFILE   certificate profile name
@@ -90,6 +90,10 @@ jobs:
     permissions:
       contents: write
       id-token: write   # OIDC login to Azure for Windows code signing
+    # Azure federated credentials can't match a tag wildcard, so the build runs
+    # in one environment and the credential trusts that subject instead:
+    # repo:Xavierhuang/lingcodebaby_windows:environment:release
+    environment: release
     # Promote secrets to job env so `if:` conditions can gate on them.
     # (GitHub Actions doesn't allow direct `secrets.*` refs inside if-expressions.)
     env:
@@ -186,7 +190,9 @@ jobs:
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          # The identity only holds a role on the signing account, not the
+          # subscription; signing needs a token, not a subscription context.
+          allow-no-subscriptions: true
 
       - name: Install .NET 10 (Artifact Signing client)
         if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''

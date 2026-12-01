@@ -101,15 +101,15 @@ separate from the updater key in section 0.
 4. **Certificate profile:** create a *Public Trust* certificate profile linked
    to that validation. Note its name.
 5. **CI identity:** create an app registration (Entra ID). Add a federated
-   credential for GitHub Actions: org/user `Xavierhuang`, repo
-   `lingcodebaby_windows`, entity "Tag", pattern `v*`. Add a second one for
-   branch `main` if you also run the workflow by hand from main.
+   credential for GitHub Actions: organization `Xavierhuang`, repository
+   `lingcodebaby_windows`, entity type **Environment**, name `release`. The
+   build job runs in that environment, so one credential covers every tag.
+   Azure can't match a tag wildcard.
 6. **Permission:** on the signing account, give that app registration the role
    **Artifact Signing Certificate Profile Signer**.
 7. **Repo variables** (Settings → Secrets and variables → Actions → Variables,
    *not* secrets): `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
-   `AZURE_SUBSCRIPTION_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`,
-   `AZURE_SIGNING_PROFILE`.
+   `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`.
 
 That's all. No certificate or password lives in GitHub; the job logs in with
 OIDC.
