@@ -5,9 +5,13 @@
 //
 // The Mac app drives `codex app-server` instead (LingCodeBaby/src/
 // LCBCodexAdapter.m); this app spawns one CLI process per turn, which is what
-// `codex exec` is built for. The auth rule is the Mac one: ChatGPT sign-in
-// only, never an API key (LCBCodexOnboarding.m), so a turn can't silently bill
-// someone's OpenAI credit.
+// `codex exec` is built for.
+//
+// Two picker rows run Codex. `codex` is the user's ChatGPT plan and never
+// bills an API key: its child gets no API-key env, and a Codex that is itself
+// logged in with a key is refused. `codex-api` is the opt-in pay-per-use row:
+// the key the user stored (openai_key.rs) goes to the child as CODEX_API_KEY.
+// So a turn only spends OpenAI API credit on the row that says it does.
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -18,13 +22,15 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// The picker's model tag for Codex.
 pub const TAG: &str = "codex";
+/// The picker's model tag for Codex billed to the user's OpenAI API key.
+pub const API_TAG: &str = "codex-api";
 /// Codex thread ids are stored with this prefix so a chat never hands a
 /// Claude session id to Codex, or a Codex one to Claude.
 const SESSION_PREFIX: &str = "codex:";
 
 const NOT_INSTALLED: &str = "Codex isn't installed. Install it with `npm install -g @openai/codex` (LingCodeBaby → Codex → Install Codex… does this for you), then send again.";
 const NOT_SIGNED_IN: &str = "Codex isn't signed in. Sign in with your ChatGPT account (LingCodeBaby → Codex → Sign in with ChatGPT…), then send again.";
-const API_KEY_MODE: &str = "Codex is set up to bill an OpenAI API key. LingCodeBaby only uses Codex with a ChatGPT sign-in, so it never spends API credit without asking. Run `codex logout`, then sign in with ChatGPT (LingCodeBaby → Codex → Sign in with ChatGPT…).";
+const API_KEY_MODE: &str = "Codex is set up to bill an OpenAI API key, and this row only uses your ChatGPT plan. To pay per use with the key, pick \"Codex — your OpenAI API key\" in the model menu. To use ChatGPT, run `codex logout`, then sign in with ChatGPT (LingCodeBaby → Codex → Sign in with ChatGPT…).";
 
 #[cfg(target_os = "windows")]
 const TRIPLES: [(&str, &str); 2] = [
@@ -162,6 +168,31 @@ async fn login_state(bin: &Path) -> Login {
             parse_login_status(&s)
         }
         Err(_) => Login::SignedOut,
+    }
+}
+
+/// The auth env a Codex turn's child gets: `Some` sets the variable, `None`
+/// removes it. Pure, so the billing rule is unit-tested.
+pub(crate) fn auth_env(
+    model: &str,
+    stored_key: Option<&str>,
+    login: &Login,
+) -> Result<Vec<(&'static str, Option<String>)>, String> {
+    if model == API_TAG {
+        if let Some(key) = stored_key {
+            // One auth var only: Codex warns when several are present.
+            return Ok(vec![("CODEX_API_KEY", Some(key.to_string())), ("OPENAI_API_KEY", None)]);
+        }
+        // No stored key, but the user logged Codex itself in with one.
+        return match login {
+            Login::ApiKey => Ok(vec![("CODEX_API_KEY", None), ("OPENAI_API_KEY", None)]),
+            _ => Err(crate::openai_key::NO_KEY_MESSAGE.into()),
+        };
+    }
+    match login {
+        Login::ChatGpt => Ok(vec![("CODEX_API_KEY", None), ("OPENAI_API_KEY", None)]),
+        Login::ApiKey => Err(API_KEY_MODE.into()),
+        Login::SignedOut => Err(NOT_SIGNED_IN.into()),
     }
 }
 
@@ -431,16 +462,17 @@ pub async fn codex_send(
     state: tauri::State<'_, crate::chat::ChatState>,
     message: String,
     cwd: String,
+    model: Option<String>,
     resume: Option<String>,
     attachments: Option<Vec<String>>,
     on_event: Channel<Value>,
 ) -> Result<(), String> {
     let bin = find_codex()?;
-    match login_state(&bin).await {
-        Login::ChatGpt => {}
-        Login::ApiKey => return Err(API_KEY_MODE.into()),
-        Login::SignedOut => return Err(NOT_SIGNED_IN.into()),
-    }
+    let model = model.unwrap_or_else(|| TAG.to_string());
+    let stored_key = if model == API_TAG { crate::openai_key::get() } else { None };
+    // A stored key authenticates on its own; only ask Codex otherwise.
+    let login = if stored_key.is_some() { Login::SignedOut } else { login_state(&bin).await };
+    let env = auth_env(&model, stored_key.as_deref(), &login)?;
     // A chat that was talking to Claude has no Codex thread. Say so in the
     // words the chat panel already handles: it carries on in a fresh session
     // seeded with a recap of the conversation.
@@ -459,6 +491,12 @@ pub async fn codex_send(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in env {
+        match v {
+            Some(v) => std_cmd.env(k, v),
+            None => std_cmd.env_remove(k),
+        };
+    }
     hidden(&mut std_cmd);
     let mut cmd = tokio::process::Command::from(std_cmd);
     cmd.kill_on_drop(true);
@@ -611,6 +649,23 @@ mod tests {
         assert_eq!(m[0].efforts, ["low", "max"]);
         assert_eq!(m[0].name, "GPT-6-Astra");
         assert!(parse_models("not json").is_empty());
+    }
+
+    #[test]
+    fn the_chatgpt_row_never_bills_a_key() {
+        let env = auth_env(TAG, None, &Login::ChatGpt).unwrap();
+        assert_eq!(env, vec![("CODEX_API_KEY", None), ("OPENAI_API_KEY", None)]);
+        assert_eq!(auth_env(TAG, None, &Login::ApiKey).unwrap_err(), API_KEY_MODE);
+        assert_eq!(auth_env(TAG, None, &Login::SignedOut).unwrap_err(), NOT_SIGNED_IN);
+    }
+
+    #[test]
+    fn the_api_row_uses_the_stored_key() {
+        let env = auth_env(API_TAG, Some("sk-test"), &Login::SignedOut).unwrap();
+        assert_eq!(env, vec![("CODEX_API_KEY", Some("sk-test".into())), ("OPENAI_API_KEY", None)]);
+        // Codex's own API-key login also works; ChatGPT alone does not.
+        assert!(auth_env(API_TAG, None, &Login::ApiKey).is_ok());
+        assert_eq!(auth_env(API_TAG, None, &Login::ChatGpt).unwrap_err(), crate::openai_key::NO_KEY_MESSAGE);
     }
 
     #[test]

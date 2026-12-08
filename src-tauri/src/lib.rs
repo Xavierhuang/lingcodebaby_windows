@@ -3,6 +3,7 @@ mod chat;
 mod claude_bin;
 mod codex;
 mod deepseek_key;
+mod openai_key;
 mod deploy;
 mod endpoint;
 mod fsops;
@@ -56,6 +57,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "anthropic_key", "Set Anthropic API Key…", true, None::<&str>)?,
             &MenuItem::with_id(app, "deepseek_key", "Set DeepSeek API Key…", true, None::<&str>)?,
+            &MenuItem::with_id(app, "openai_key", "Set OpenAI API Key…", true, None::<&str>)?,
             &MenuItem::with_id(app, "codex_signin", "Codex: Sign in with ChatGPT…", true, None::<&str>)?,
             &MenuItem::with_id(app, "codex_install", "Codex: Install Codex…", true, None::<&str>)?,
             &MenuItem::with_id(app, "custom_endpoint", "Custom Endpoint…", true, None::<&str>)?,
@@ -137,6 +139,8 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
     m_custom.set_enabled(prefs.use_custom_endpoint)?;
     // Codex runs the user's own `codex` CLI on their ChatGPT plan (codex.rs).
     let m_codex = mk_model(codex::TAG, "Codex — your ChatGPT plan")?;
+    // Same CLI billed per use to the user's OpenAI key (openai_key.rs).
+    let m_codex_api = mk_model(codex::API_TAG, "Codex — your OpenAI API key (billed per use)")?;
     let model_menu = Submenu::with_items(
         app,
         "Claude Model",
@@ -154,6 +158,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
             &m_deepseek_pro,
             &m_deepseek_flash,
             &m_codex,
+            &m_codex_api,
             &m_custom,
         ],
     )?;
@@ -249,6 +254,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
     models.insert(deepseek_key::MENU_ROWS[0].0.to_string(), m_deepseek_pro);
     models.insert(deepseek_key::MENU_ROWS[1].0.to_string(), m_deepseek_flash);
     models.insert(codex::TAG.to_string(), m_codex);
+    models.insert(codex::API_TAG.to_string(), m_codex_api);
     models.insert(endpoint::TAG.to_string(), m_custom);
 
     let mut appearances = HashMap::new();
@@ -414,6 +420,9 @@ pub fn run() {
             deepseek_key::deepseek_key_present,
             deepseek_key::deepseek_key_save,
             deepseek_key::deepseek_key_delete,
+            openai_key::openai_key_present,
+            openai_key::openai_key_save,
+            openai_key::openai_key_delete,
             endpoint::endpoint_get_config,
             endpoint::endpoint_save_config,
             endpoint::endpoint_disable,

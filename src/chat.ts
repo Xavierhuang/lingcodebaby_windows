@@ -1,4 +1,4 @@
-import { claudeSend, ChatEvent, api } from "./api";
+import { claudeSend, ChatEvent, api, isCodexModel } from "./api";
 import {
   ChatDoc, foldTurns, outcomeOptions, isTransientError, isMissingSession, silentExitMessage, recapPrompt,
   CONTINUE_PROMPT, RETRY_DELAYS_MS, remoteMessages,
@@ -35,9 +35,11 @@ export class ChatPanel {
   onAskUser: () => void = () => {};
   getModel: () => string = () => "lingmodel";
   /** Who answers in the transcript: Codex runs its own CLI (codex.rs). */
-  private agentName(): string { return this.getModel() === "codex" ? "Codex" : "Claude"; }
+  private agentName(): string { return isCodexModel(this.getModel()) ? "Codex" : "Claude"; }
   /** The composer's model picker changed. main.ts persists it. */
   onModelChange: (model: string) => void = () => {};
+  /** Opens the OpenAI API key prompt (main.ts). */
+  onOpenAIKey?: () => void;
   /** Empty-state chips that belong to the window, not the chat. */
   onRunApp: () => void = () => {};
   onPublish: () => void = () => {};
@@ -615,7 +617,7 @@ export class ChatPanel {
         }
         if (!isTransientError(err)) {
           this.append(`${this.agentName()} error: ${err}`, "note", true);
-          if (this.getModel() === "codex") this.offerCodexSetup(err);
+          if (isCodexModel(this.getModel())) this.offerCodexSetup(err);
           // Nothing came back at all: the session itself may be the problem.
           if (!this.turnOutput && this.session) this.offerRecovery(agentPrompt ?? message);
           break;
@@ -683,6 +685,8 @@ export class ChatPanel {
   private offerCodexSetup(err: string) {
     if (/isn't installed/.test(err)) {
       this.addChip("Install Codex", true, () => void api.codexInstall().then(alertDialog, (e) => alertDialog(String(e))));
+    } else if (/needs your OpenAI API key/.test(err)) {
+      this.addChip("Set OpenAI API Key", true, () => this.onOpenAIKey?.());
     } else if (/isn't signed in|API key/.test(err)) {
       this.addChip("Sign in with ChatGPT", true, () => void api.codexLogin().then(alertDialog, (e) => alertDialog(String(e))));
     }

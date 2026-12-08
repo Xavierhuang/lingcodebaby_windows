@@ -124,6 +124,9 @@ export const api = {
   deepseekKeyPresent: () => invoke<boolean>("deepseek_key_present"),
   deepseekKeySave: (key: string) => invoke<void>("deepseek_key_save", { key }),
   deepseekKeyDelete: () => invoke<void>("deepseek_key_delete"),
+  openaiKeyPresent: () => invoke<boolean>("openai_key_present"),
+  openaiKeySave: (key: string) => invoke<void>("openai_key_save", { key }),
+  openaiKeyDelete: () => invoke<void>("openai_key_delete"),
 
   // Custom Anthropic-compatible endpoint (URL + key config sheet).
   endpointGetConfig: () => invoke<EndpointConfig>("endpoint_get_config"),
@@ -146,6 +149,11 @@ export type ChatEvent =
   | { kind: "awaiting" }
   | { kind: "done"; stderr: string; code?: number | null };
 
+/** The two Codex rows: ChatGPT plan, and the user's OpenAI API key (codex.rs). */
+export function isCodexModel(model: string): boolean {
+  return model === "codex" || model === "codex-api";
+}
+
 export function claudeSend(
   args: { message: string; cwd: string; model: string; resume: string | null; attachments: string[] },
   onEvent: (e: ChatEvent) => void
@@ -153,7 +161,7 @@ export function claudeSend(
   const channel = new Channel<ChatEvent>();
   channel.onmessage = onEvent;
   // Codex runs its own CLI (codex.rs) and emits the same events.
-  const command = args.model === "codex" ? "codex_send" : "claude_send";
+  const command = isCodexModel(args.model) ? "codex_send" : "claude_send";
   return invoke<void>(command, { ...args, onEvent: channel });
 }
 

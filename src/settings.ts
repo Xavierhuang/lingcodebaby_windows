@@ -22,6 +22,7 @@ export interface SettingsActions {
   codexModels: () => Promise<CodexModel[]>;
   anthropicKey: () => Promise<void>;
   deepseekKey: () => Promise<void>;
+  openaiKey: () => Promise<void>;
   customEndpoint: () => Promise<void>;
   signOut: () => Promise<void>;
   checkUpdates: () => Promise<void>;
@@ -49,6 +50,7 @@ export function showSettings(state: SettingsState, actions: SettingsActions): Pr
         <div class="settings-actions">
           <button class="btn sm" data-act="anthropic">Anthropic API key…</button>
           <button class="btn sm" data-act="deepseek">DeepSeek API key…</button>
+          <button class="btn sm" data-act="openai">OpenAI API key…</button>
           <button class="btn sm" data-act="endpoint">Custom endpoint…</button>
           <button class="btn sm" data-act="updates">Check for updates</button>
           <button class="btn sm" data-act="welcome">Welcome tour</button>
@@ -117,6 +119,7 @@ export function showSettings(state: SettingsState, actions: SettingsActions): Pr
         switch (b.dataset.act) {
           case "anthropic": return run(actions.anthropicKey);
           case "deepseek": return run(actions.deepseekKey);
+          case "openai": return run(actions.openaiKey);
           case "endpoint": return run(actions.customEndpoint);
           case "updates": return run(actions.checkUpdates);
           case "welcome": return run(actions.welcome);

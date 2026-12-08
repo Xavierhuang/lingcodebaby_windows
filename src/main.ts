@@ -65,7 +65,7 @@ const MODEL_NAMES: Record<string, string> = {
   lingmodel: "LingModel", default: "Default", opus: "Opus", opus55: "Opus 5.5", sonnet: "Sonnet",
   fable52: "Fable 5.2", fable51: "Fable 5.1", fable: "Fable", haiku: "Haiku",
   "deepseek-v4-pro": "DeepSeek V4 Pro", "deepseek-v4-flash": "DeepSeek V4 Flash",
-  codex: "Codex (ChatGPT)",
+  codex: "Codex (ChatGPT)", "codex-api": "Codex (OpenAI API key)",
 };
 
 const conversations = new ConversationsPane(conversationsEl);
@@ -212,6 +212,7 @@ function openSettings() { return showSettings(
     codexModels: () => api.codexModels(),
     anthropicKey: doConfigureAnthropicKey,
     deepseekKey: doConfigureDeepSeekKey,
+    openaiKey: doConfigureOpenAIKey,
     customEndpoint: showEndpointSheet,
     signOut: doSignOut,
     checkUpdates: () => checkForUpdates(false),
@@ -563,6 +564,28 @@ async function doConfigureDeepSeekKey() {
   }
 }
 
+// The "Codex (OpenAI API key)" row bills this key per use (openai_key.rs).
+async function doConfigureOpenAIKey() {
+  const present = await api.openaiKeyPresent();
+  const prompt = present
+    ? "OpenAI API key (currently stored — leave empty to keep, or type a new one to replace; type 'delete' to clear). Used only by the Codex (OpenAI API key) model."
+    : "Paste your OpenAI API key from platform.openai.com. Only the Codex (OpenAI API key) model uses it, and each turn there is billed to your OpenAI account per use. Stored in the OS Keychain, never on disk:";
+  const value = await promptText(prompt, "");
+  if (value === null) return;
+  try {
+    if (value.trim().toLowerCase() === "delete") {
+      await api.openaiKeyDelete();
+      await alertDialog("OpenAI API key cleared.");
+    } else if (value.trim().length > 0) {
+      await api.openaiKeySave(value);
+      await alertDialog("OpenAI API key saved to the OS Keychain. Pick Codex (OpenAI API key) in the model menu to use it.");
+    }
+  } catch (e) {
+    await alertDialog("Could not save the OpenAI API key: " + String(e));
+  }
+}
+chat.onOpenAIKey = () => void doConfigureOpenAIKey();
+
 // Codex uses the user's own `codex` CLI, signed in with ChatGPT (codex.rs).
 async function doCodexSignIn() {
   try {
@@ -581,7 +604,7 @@ async function doCodexSignIn() {
 async function doCodexInstall() {
   const ok = await confirmDialog(
     "Install Codex?\n\nThis opens a console and runs `npm install -g @openai/codex` (Node.js required). " +
-      "Codex then uses your own ChatGPT plan, never an API key."
+      "Codex then uses your own ChatGPT plan, or your OpenAI API key if you pick the Codex (OpenAI API key) model."
   );
   if (!ok) return;
   try {
@@ -638,6 +661,7 @@ listen<string>("menu", async (ev) => {
     case "custom_endpoint": await showEndpointSheet(); break;
     case "anthropic_key": await doConfigureAnthropicKey(); break;
     case "deepseek_key": await doConfigureDeepSeekKey(); break;
+    case "openai_key": await doConfigureOpenAIKey(); break;
     case "codex_signin": await doCodexSignIn(); break;
     case "codex_install": await doCodexInstall(); break;
     case "welcome": await showOnboarding(false); break;
