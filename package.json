@@ -1,11 +1,12 @@
 {
   "name": "lingcodebaby-desktop",
   "private": true,
-  "version": "1.7.1",
+  "version": "1.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "test": "node --experimental-strip-types --test src/test/*.test.ts",
+    "test:preview": "node --test scripts/preview-smoke.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri"
@@ -36,6 +37,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
+    "playwright-core": "1.62.1",
     "typescript": "^5.5.0",
     "vite": "^5.3.0"
   }

@@ -1,13 +1,18 @@
 // The right-hand panel of the Simple workspace (SimplePanelPane.swift):
 // Preview | Files | Review, collapsible to a 36px strip.
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { WebPreview } from "./web-preview";
 
 export type TabKind = "preview" | "files" | "review";
 const TABS: Array<{ kind: TabKind; title: string; icon: string }> = [
-  { kind: "preview", title: "Preview", icon: "▶" },
-  { kind: "files", title: "Files", icon: "📁" },
-  { kind: "review", title: "Review", icon: "🔍" },
+  { kind: "preview", title: "Preview", icon: "M2 4h20v16H2ZM2 9h20M6 6.5h.1M9 6.5h.1" },
+  { kind: "files", title: "Files", icon: "M2 5h7l2 2h11v13H2ZM2 10h20" },
+  { kind: "review", title: "Review", icon: "M4 3h16v18H4ZM8 8h8M8 15h8M12 11v8" },
 ];
+
+function tabIcon(path: string) {
+  return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + path + '"/></svg>';
+}
 
 export interface ReviewItem { file: string; diff: string; }
 
@@ -25,32 +30,32 @@ export class PanelPane {
   private root: HTMLElement;
   private strip: HTMLElement;
   private panes: Record<TabKind, HTMLElement>;
-  private frame: HTMLIFrameElement;
-  private urlEl: HTMLElement;
-  private previewEmpty: HTMLElement;
+  readonly preview: WebPreview;
+  private splitButton: HTMLButtonElement;
   private reviewList: HTMLElement;
   private reviewHead: HTMLElement;
   private selected: TabKind = "preview";
   private collapsed = false;
-  private previewUrl: string | null = null;
-  hasFolder = false;
+  private split = false;
 
   constructor(root: HTMLElement) {
     this.root = root;
     root.innerHTML = `
       <div class="panel-head">
         <div class="tab-strip"></div>
+        <button class="btn sm split-view" title="Split editor and preview" aria-label="Split editor and preview" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/>
+          </svg><span>Split</span>
+        </button>
         <button class="btn sm expand-editor" title="Toggle full editor (Ctrl+Shift+E)" hidden>Full editor</button>
         <button class="btn icon collapse" title="Hide panel">⟩</button>
       </div>
       <div class="panel-body">
-        <div class="tab-pane" data-tab="preview">
-          <div class="browser-frame">
-            <div class="address"><span class="lights"><i></i><i></i><i></i></span><button class="btn sm reload" title="Reload">↻</button><span class="url">Your app isn't running</span></div>
-            <iframe class="preview-frame" title="Preview" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
-            <div class="panel-empty preview-empty" hidden><span class="globe">🌐</span><b>Your app isn't running</b><span class="sub">Takes a moment to load</span><button class="btn primary run-preview">▶ Run app</button></div>
-          </div>
-        </div>
+        <div class="split-divider" role="separator" tabindex="0" aria-orientation="vertical"
+          aria-label="Editor width" aria-valuemin="48" aria-valuemax="70" aria-valuenow="60"
+          title="Drag to resize, double-click to reset"></div>
+        <div class="tab-pane" data-tab="preview"></div>
         <div class="tab-pane" data-tab="files">
           <div class="files-split">
             <div class="files-browser">
@@ -71,27 +76,60 @@ export class PanelPane {
       files: root.querySelector('[data-tab="files"]') as HTMLElement,
       review: root.querySelector('[data-tab="review"]') as HTMLElement,
     };
-    this.frame = root.querySelector(".preview-frame") as HTMLIFrameElement;
-    this.urlEl = root.querySelector(".address .url") as HTMLElement;
-    this.previewEmpty = root.querySelector(".preview-empty") as HTMLElement;
+    this.setupDivider(root.querySelector<HTMLElement>(".split-divider")!);
+    this.preview = new WebPreview(this.panes.preview, () => this.onRunApp());
+    this.splitButton = root.querySelector(".split-view")!;
+    this.splitButton.onclick = () => {
+      this.split = !this.split;
+      this.expand(true);
+      this.renderStrip();
+    };
     this.reviewList = root.querySelector(".review-list") as HTMLElement;
     this.reviewHead = root.querySelector(".review-head") as HTMLElement;
     this.treeHost = root.querySelector(".files-tree") as HTMLElement;
     this.editorHost = root.querySelector(".files-editor") as HTMLElement;
     this.expandButton = root.querySelector(".expand-editor") as HTMLButtonElement;
-    this.expandButton.onclick = () => this.toggleEditor();
+    this.expandButton.onclick = () => {
+      this.expand(!this.expanded);
+      this.renderStrip();
+    };
     root.querySelector<HTMLButtonElement>(".open-by-name")!.onclick = () => this.onQuickOpen();
     (root.querySelector(".btn.collapse") as HTMLButtonElement).onclick = () => this.setCollapsed(true);
-    (root.querySelector(".btn.reload") as HTMLButtonElement).onclick = () => this.reloadPreview();
-    (root.querySelector(".run-preview") as HTMLButtonElement).onclick = () => this.onRunApp();
-    this.renderStrip();
     this.select(this.selected);
-    this.setPreview(null);
     this.setReview([]);
   }
 
-  select(tab: TabKind) {
-    if (tab !== "files") this.expand(false);
+  private setupDivider(divider: HTMLElement) {
+    const body = divider.parentElement!;
+    let percent = 60;
+    const resize = (value: number) => {
+      percent = Math.round(Math.max(48, Math.min(70, value)));
+      body.style.setProperty("--editor-width", percent + "%");
+      divider.setAttribute("aria-valuenow", String(percent));
+    };
+    divider.onpointerdown = e => {
+      if (e.button === 0) divider.setPointerCapture(e.pointerId);
+    };
+    divider.onpointermove = e => {
+      if (!divider.hasPointerCapture(e.pointerId)) return;
+      const rect = body.getBoundingClientRect();
+      resize(100 * (e.clientX - rect.left) / rect.width);
+    };
+    divider.ondblclick = () => resize(60);
+    divider.onkeydown = e => {
+      if (e.key === "ArrowLeft") resize(percent - 2);
+      else if (e.key === "ArrowRight") resize(percent + 2);
+      else if (e.key === "Home") resize(48);
+      else if (e.key === "End") resize(70);
+      else if (e.key === "Enter") resize(60);
+      else return;
+      e.preventDefault();
+    };
+  }
+
+  private select(tab: TabKind) {
+    this.split = false;
+    if (tab === "review") this.expand(false);
     this.selected = tab;
     for (const k of Object.keys(this.panes) as TabKind[]) this.panes[k].classList.toggle("active", k === tab);
     this.renderStrip();
@@ -105,62 +143,29 @@ export class PanelPane {
     this.onCollapsedChange(collapsed);
   }
   isCollapsed() { return this.collapsed; }
-  get showingFiles() { return !this.collapsed && this.selected === "files"; }
+  get showingFiles() { return !this.collapsed && (this.split || this.selected === "files"); }
+  private get expanded() { return this.root.classList.contains("expanded"); }
 
   showFiles() {
     this.setCollapsed(false);
-    this.select("files");
+    if (!this.split) this.select("files");
+  }
+
+  showPreview() {
+    this.setCollapsed(false);
+    if (!this.split) this.select("preview");
   }
 
   toggleEditor() {
+    const close = this.expanded && this.showingFiles;
     this.showFiles();
-    this.expand(!this.root.classList.contains("expanded"));
+    this.expand(!close);
+    this.renderStrip();
   }
 
   private expand(on: boolean) {
+    if (!on) this.split = false;
     this.root.classList.toggle("expanded", on);
-    this.expandButton.textContent = on ? "Back to chat" : "Full editor";
-    this.expandButton.setAttribute("aria-pressed", String(on));
-  }
-
-  /** Point the Preview tab at the folder's index.html (or the empty state). */
-  setPreview(indexPath: string | null) {
-    this.previewUrl = indexPath ? convertFileSrc(indexPath) : null;
-    this.urlEl.textContent = indexPath ? indexPath.split(/[\\/]/).slice(-2).join("/") : "Your app isn't running";
-    this.frame.hidden = !indexPath;
-    this.previewEmpty.hidden = !!indexPath;
-    const sub = this.previewEmpty.querySelector(".sub") as HTMLElement;
-    const run = this.previewEmpty.querySelector(".run-preview") as HTMLButtonElement;
-    (this.previewEmpty.querySelector("b") as HTMLElement).textContent = "Your app isn't running";
-    (this.previewEmpty.querySelector(".globe") as HTMLElement).textContent = "🌐";
-    run.textContent = "▶ Run app";
-    sub.textContent = this.hasFolder ? "Nothing to run yet — ask the agent to make your app or set up how to run it, then press Run app." : "Open a project, then press Run app.";
-    run.hidden = !this.hasFolder;
-    if (indexPath) this.reloadPreview(); else this.frame.removeAttribute("src");
-  }
-
-  /** An app that runs in its own window (a Windows program, TouchDesigner, a
-   *  script): say whether it is running instead of showing an empty preview. */
-  setNativeRun(text: { title: string; sub: string; button: string }, error?: string) {
-    this.previewUrl = null;
-    this.frame.hidden = true;
-    this.frame.removeAttribute("src");
-    this.previewEmpty.hidden = false;
-    this.urlEl.textContent = text.title;
-    (this.previewEmpty.querySelector(".globe") as HTMLElement).textContent = "🪟";
-    (this.previewEmpty.querySelector("b") as HTMLElement).textContent = text.title;
-    (this.previewEmpty.querySelector(".sub") as HTMLElement).textContent = error || text.sub;
-    const run = this.previewEmpty.querySelector(".run-preview") as HTMLButtonElement;
-    run.textContent = text.button;
-    run.hidden = false;
-  }
-
-  reloadPreview() {
-    if (!this.previewUrl) return;
-    // A changing query defeats the webview cache so an edit shows up. A blob
-    // URL (the dev mock) takes no query, so it is reloaded by reassigning.
-    const u = this.previewUrl;
-    this.frame.src = u.startsWith("blob:") ? u : u + (u.includes("?") ? "&" : "?") + "t=" + Date.now();
   }
 
   setReview(items: ReviewItem[]) {
@@ -198,13 +203,18 @@ export class PanelPane {
     this.strip.innerHTML = "";
     const head = this.root.querySelector(".panel-head") as HTMLElement;
     const collapseBtn = head.querySelector(".btn.collapse") as HTMLButtonElement;
-    this.expandButton.hidden = !this.showingFiles;
+    this.root.classList.toggle("split", this.split);
+    this.splitButton.hidden = this.expandButton.hidden = this.collapsed || this.selected === "review";
+    this.splitButton.setAttribute("aria-pressed", String(this.split));
+    this.expandButton.textContent = this.expanded ? "Back to chat" : this.selected === "files" ? "Full editor" : "Expand";
+    this.expandButton.title = this.expanded ? "Back to chat" : this.selected === "files" ? "Full editor (Ctrl+Shift+E)" : "Expand preview";
+    this.expandButton.setAttribute("aria-pressed", String(this.expanded));
     if (this.collapsed) {
       const cur = TABS.find((t) => t.kind === this.selected)!;
       const show = document.createElement("button");
       show.className = "btn icon";
       show.title = "Show panel";
-      show.textContent = cur.icon;
+      show.innerHTML = tabIcon(cur.icon);
       show.onclick = () => this.setCollapsed(false);
       this.strip.appendChild(show);
       collapseBtn.hidden = true;
@@ -213,9 +223,11 @@ export class PanelPane {
     collapseBtn.hidden = false;
     for (const t of TABS) {
       const b = document.createElement("button");
-      b.className = "tab" + (t.kind === this.selected ? " selected" : "");
-      b.title = t.title;
-      b.innerHTML = `<span>${t.icon}</span><span class="tab-title">${t.title}</span>`;
+      b.className = "tab" + (!this.split && t.kind === this.selected ? " selected" : "");
+      b.title = t.kind === "preview" ? "Show Web Preview (Ctrl+Shift+P)" : t.title;
+      b.setAttribute("aria-label", t.title);
+      b.setAttribute("aria-pressed", String(!this.split && t.kind === this.selected));
+      b.innerHTML = `${tabIcon(t.icon)}<span class="tab-title">${t.title}</span>`;
       b.onclick = () => this.select(t.kind);
       this.strip.appendChild(b);
     }

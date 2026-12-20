@@ -4,6 +4,7 @@ import {
   CONTINUE_PROMPT, RETRY_DELAYS_MS, remoteMessages,
 } from "./simple-logic";
 import { ChatStore, titleFor } from "./conversations";
+import { previewLinks } from "./preview-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { alertDialog } from "./ui";
 
@@ -42,6 +43,8 @@ export class ChatPanel {
   onOpenAIKey?: () => void;
   /** Empty-state chips that belong to the window, not the chat. */
   onRunApp: () => void = () => {};
+  onPreviewLink: (href: string) => void = () => {};
+  onLocalServer: (href: string) => void = () => {};
   onPublish: () => void = () => {};
   onOpenFolder: () => void = () => {};
   /** A turn finished, or a chat was saved — the conversations list and the
@@ -423,7 +426,10 @@ export class ChatPanel {
     if (kind === "edit") {
       el.appendChild(renderDiff(text));
     } else if (kind === "assistant" || kind === "status") {
-      el.appendChild(linkify(text));
+      el.appendChild(linkify(text, this.onPreviewLink, this.onLocalServer));
+    } else if (kind === "tool") {
+      for (const link of previewLinks(text)) if (link.local) this.onLocalServer(link.href);
+      el.appendChild(document.createTextNode(text));
     } else {
       el.appendChild(document.createTextNode(text));
     }
@@ -921,62 +927,29 @@ function renderDiff(text: string): DocumentFragment {
   return frag;
 }
 
-// Web links in prose become clickable and open in the default browser. Matches
-// the Mac LCBResponseLinkifier: http/https only, and never inside a code span
-// or fenced block (a URL in sample code is code, not a link).
-const URL_RE = /https?:\/\/[^\s<>()[\]{}"'`]+[^\s<>()[\]{}"'`.,;:!?]/g;
-
-function codeRanges(text: string): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
-  const fence = /^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n?/gm;
-  let m: RegExpExecArray | null;
-  const consumed: Array<[number, number]> = [];
-  while ((m = fence.exec(text))) {
-    const delim = m[1][0];
-    const len = m[1].length;
-    const bodyStart = m.index;
-    const closing = new RegExp(`^[ ]{0,3}\\${delim}{${len},}[ \\t]*$`, "m");
-    const rest = text.slice(fence.lastIndex);
-    const close = closing.exec(rest);
-    const end = close ? fence.lastIndex + close.index + close[0].length : text.length;
-    consumed.push([bodyStart, end]);
-    fence.lastIndex = end;
-  }
-  ranges.push(...consumed);
-  // Inline spans, skipping anything already inside a fence.
-  const inline = /`+[^`\n]*`+/g;
-  while ((m = inline.exec(text))) {
-    const start = m.index;
-    if (consumed.some(([a, b]) => start >= a && start < b)) continue;
-    ranges.push([start, start + m[0].length]);
-  }
-  return ranges;
-}
-
-function linkify(text: string): DocumentFragment {
+function linkify(text: string, openLocal: (url: string) => void, suggest: (url: string) => void) {
   const frag = document.createDocumentFragment();
-  const skip = codeRanges(text);
   let last = 0;
-  let m: RegExpExecArray | null;
-  URL_RE.lastIndex = 0;
-  while ((m = URL_RE.exec(text))) {
-    const start = m.index;
-    if (skip.some(([a, b]) => start >= a && start < b)) continue;
-    frag.appendChild(document.createTextNode(text.slice(last, start)));
+  for (const { start, end, href, local } of previewLinks(text)) {
+    frag.append(document.createTextNode(text.slice(last, start)));
     const a = document.createElement("a");
     a.className = "chat-link";
-    a.textContent = m[0];
+    a.textContent = text.slice(start, end);
     a.href = "#";
-    const href = m[0];
-    a.onclick = async (ev) => {
+    if (local) {
+      suggest(href);
+      a.title = "Open in Preview";
+    }
+    a.onclick = async ev => {
       ev.preventDefault();
+      if (local) { openLocal(href); return; }
       try { await openUrl(href); }
       catch (e) { await alertDialog("Couldn't open the link: " + String(e)); }
     };
-    frag.appendChild(a);
-    last = start + m[0].length;
+    frag.append(a);
+    last = end;
   }
-  frag.appendChild(document.createTextNode(text.slice(last)));
+  frag.append(document.createTextNode(text.slice(last)));
   return frag;
 }
 

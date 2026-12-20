@@ -14,10 +14,10 @@ A chat-first workspace, laid out like the Mac app's Simple mode:
   turn folds its commands and edits behind one line ("Edited 2 files · Ran 1
   command"); *Show all steps* expands them. The composer has the model picker
   (Best quality / Fast / Cheap, plus LingModel) and Stop in place of Send.
-- **Panel** (right, 400 px, collapsible) — **Preview** of the folder's
-  `index.html`, **Files** (tree and tabbed [CodeMirror 6](https://codemirror.net/)
+- **Panel** (right, 400 px, collapsible) — **Preview** of a local server
+  or the folder’s `index.html`, **Files** (tree and tabbed [CodeMirror 6](https://codemirror.net/)
   editor), and **Review** (click a changed filename to open it in Files).
-- **Top bar** — project name, *Run app* (reloads the preview), *Publish*
+- **Top bar** — project name, *Run app* (starts the project or reloads its preview), *Publish*
   (deploy to LingCode Cloud), and Settings.
 
 Plus **Deploy to LingCode Cloud** — tars the open folder and ships it to the
@@ -39,6 +39,27 @@ Each tab keeps its own selection, undo history and unsaved edits.
 your draft stays open. **Reload** takes the disk version after confirmation.
 **Save** asks before replacing a conflicting disk version. Closing the window
 or changing projects prompts you to save or discard edits.
+
+## Previewing a web app
+
+Press **Ctrl+Shift+P** or choose **View → Show Web Preview**. Click a local
+link in the assistant’s reply, choose an address from the dropdown, or enter
+an address like `localhost:5173/dashboard` and press Enter. The server must
+be running. The editor accepts HTTP and HTTPS on `localhost` and `127.0.0.1`.
+Other web links in chat open in the default browser.
+
+**Split** shows Files and Preview side by side. Drag the divider or focus it
+and use the arrow keys. Double-click it or press Enter to reset the width.
+**Back to chat** restores the conversation. The page stays loaded when
+switching tabs and saving a file. For a server without hot reload, click
+**Reload preview**. For a project’s static `index.html`, saving reloads the
+preview automatically.
+
+The dropdown keeps up to eight local addresses found or opened during this
+project session. Suggestions do not make requests. Opening a folder clears
+the list, and restored conversations can supply suggestions again. Use
+**Open address in browser** if a server disallows embedding. **Back to project**
+returns to the static page or the project’s normal run controls.
 
 ## Architecture
 
@@ -64,11 +85,18 @@ Linux builds do not bundle Claude Code yet; install it from
 ## Prerequisites (only to build from source)
 
 - [Rust](https://rustup.rs/) (stable)
-- [Node.js](https://nodejs.org/) 18+
+- [Node.js](https://nodejs.org/) 20+
 - Platform build tools: **Windows** — VS Build Tools + WebView2 runtime;
   **macOS** — Xcode CLT; **Linux** — webkit2gtk.
 - For the chat panel in a dev build: the [`claude` CLI](https://docs.claude.com/claude-code)
   on PATH (release builds bundle it via `scripts/fetch-claude-windows.ps1`).
+
+## Preview checks
+
+Run `npm test` with Node 22.18+ for the editor and URL tests. To exercise
+the complete preview workflow, install the test browser once with
+`npx playwright-core install chromium`, then run `npm run test:preview`.
+The test uses a mock project and a temporary loopback server.
 
 ## Develop / run
 

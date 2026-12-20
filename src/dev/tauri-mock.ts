@@ -50,6 +50,9 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
     case "create_dir": { const p = `${a.parent}/${a.name}`; if (dirs.has(p)) throw new Error("exists"); dirs.add(p); return p as T; }
     case "create_file": { const p = `${a.parent}/${a.name}`; files.set(p, ""); return p as T; }
     case "trash_path": files.delete(a.path); dirs.delete(a.path); return undefined as T;
+    case "run_target": return (files.has(a.folder + "/index.html")
+      ? { kind: "web", label: "index.html", badge: "Web app", path: a.folder + "/index.html", command: null }
+      : null) as T;
     case "deploy_has_index": return files.has(`${a.folder}/index.html`) as T;
     case "history_load": return ({ session: "legacy-sess", model: "lingmodel", messages: [
       { kind: "user", text: "Make the hero say hello", clean: true },
@@ -95,7 +98,8 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
       say({ kind: "edit", name: "Edit", input: { file_path: `${FOLDER}/index.html`, old_string: "<p>Hello from the preview.</p>", new_string: "<p>Hello, world.</p>" } }, 700);
       // ?mocklong=N: an N-paragraph reply, long enough to scroll while it streams.
       const longN = Number(new URLSearchParams(location.search).get("mocklong") || 0);
-      const answer = Array.from({ length: Math.max(1, longN) }, (_, i) =>
+      const preview = new URLSearchParams(location.search).get("mockpreview");
+      const answer = preview ? "Your app is running at " + preview + "." : Array.from({ length: Math.max(1, longN) }, (_, i) =>
         (longN ? `Paragraph ${i + 1}. ` : "") + "I changed the paragraph to say Hello, world. The preview reloads on its own, so you should see it right away.").join("\n\n");
       const words = answer.split(/(?<= )/);
       words.forEach((w, i) => say({ kind: "delta", text: w }, 900 + i * 60));

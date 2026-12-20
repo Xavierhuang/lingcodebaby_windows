@@ -192,6 +192,8 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
         "View",
         true,
         &[
+            &MenuItem::with_id(app, "web_preview", "Show Web Preview", true, Some("CmdOrCtrl+Shift+P"))?,
+            &PredefinedMenuItem::separator(app)?,
             &thinking,
             &stop,
             &PredefinedMenuItem::separator(app)?,
