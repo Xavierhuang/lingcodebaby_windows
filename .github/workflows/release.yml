@@ -27,9 +27,9 @@
 #   AZURE_SIGNING_ENDPOINT  regional endpoint, e.g. https://eus.codesigning.azure.net
 #   AZURE_SIGNING_ACCOUNT   Artifact Signing account name
 #   AZURE_SIGNING_PROFILE   certificate profile name
-# Signing turns on when AZURE_SIGNING_ACCOUNT is set, and from then on every
-# Windows build fails rather than publish an unsigned binary. Unset, the build
-# still runs and warns that the Windows installers are unsigned.
+# Require a valid Windows publisher signature on all release builds.
+# Run workflow_dispatch with signing_only to test the same signing setup
+# without creating a draft, uploading any files or changing a release.
 #
 # Optional repo secret:
 #   QUINNY_SOURCE_REPO  git URL of a Quinny fork carrying the WAF-neutral UA
@@ -44,6 +44,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      signing_only:
+        description: Test Windows publisher signing on main without creating a release
+        type: boolean
+        default: false
 
 jobs:
   # One job makes the draft release before any build starts. With three build
@@ -54,6 +59,7 @@ jobs:
   # build job makes tauri-action upload into a single release and merge the
   # updater manifest across platforms.
   create-release:
+    if: github.event_name != 'workflow_dispatch' || !inputs.signing_only
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -122,6 +128,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - &require-signing
+        name: Require Windows publisher signing
+        if: >-
+          runner.os == 'Windows' &&
+          (!vars.AZURE_CLIENT_ID || !vars.AZURE_TENANT_ID || !vars.AZURE_SIGNING_ACCOUNT ||
+           !vars.AZURE_SIGNING_ENDPOINT || !vars.AZURE_SIGNING_PROFILE)
+        shell: pwsh
+        run: throw "Azure signing settings are incomplete. See RELEASE.md section 5."
+
       - name: Install Linux build dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -178,14 +193,9 @@ jobs:
           pwsh -File scripts/fetch-claude-windows.ps1 -Arch ${{ matrix.claude-arch }}
 
       # --- Windows code signing (Azure Artifact Signing) -----------------------
-      - name: Warn that Windows code signing is not configured
-        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT == ''
-        shell: bash
-        run: |
-          echo "::warning::AZURE_SIGNING_ACCOUNT is not set: this Windows installer is UNSIGNED and Smart App Control will block it. See RELEASE.md section 5."
-
-      - name: Azure login (OIDC)
-        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+      - &azure-login
+        name: Azure login (OIDC)
+        if: runner.os == 'Windows'
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -194,14 +204,16 @@ jobs:
           # subscription; signing needs a token, not a subscription context.
           allow-no-subscriptions: true
 
-      - name: Install .NET 10 (Artifact Signing client)
-        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+      - &setup-dotnet
+        name: Install .NET 10 (Artifact Signing client)
+        if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
-      - name: Set up Artifact Signing
-        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+      - &setup-signing
+        name: Set up Artifact Signing
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
           ARTIFACT_SIGNING_CLIENT_VERSION: "1.0.151"
@@ -246,7 +258,7 @@ jobs:
           Write-Host "signtool: $($signtool.FullName)"
 
       - name: Sign bundled Quinny and Claude binaries
-        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # Tauri ships these as resources and never signs them. Sign every
@@ -282,7 +294,7 @@ jobs:
       # tauri-action has already uploaded into the DRAFT release by now; failing
       # here keeps that draft from being published with an unsigned binary.
       - name: Verify every shipped Windows binary is signed
-        if: startsWith(matrix.platform, 'windows') && vars.AZURE_SIGNING_ACCOUNT != ''
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -300,3 +312,32 @@ jobs:
             throw "$($bad.Count) shipped Windows binaries are not validly signed."
           }
           Write-Host "All $($check.Count) Windows binaries are validly signed."
+
+  check-signing:
+    if: github.event_name == 'workflow_dispatch' && inputs.signing_only && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *require-signing
+      - *azure-login
+      - *setup-dotnet
+      - *setup-signing
+      - name: Sign and verify a temporary test library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP 'LingCodeBaby.SigningCheck.dll'
+          Add-Type -TypeDefinition 'public sealed class LingCodeBabySigningCheck {}' -OutputAssembly $file
+          & ./scripts/sign-windows.ps1 $file
+          $sig = Get-AuthenticodeSignature -FilePath $file
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) {
+            throw "Expected a valid, timestamped publisher signature."
+          }
+          Write-Host "Windows verified the publisher signature and timestamp."

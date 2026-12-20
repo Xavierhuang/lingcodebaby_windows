@@ -116,7 +116,7 @@ OIDC.
 
 ### What the workflow does
 
-When `AZURE_SIGNING_ACCOUNT` is set, each Windows job:
+Each Windows release job requires all five Azure variables above. It then performs the following steps.
 1. Logs in to Azure (OIDC).
 2. Installs .NET 10 and the `Microsoft.ArtifactSigning.Client` signtool plugin.
 3. Signs every not-yet-signed `.exe`/`.dll`/`.pyd` under
@@ -127,8 +127,12 @@ When `AZURE_SIGNING_ACCOUNT` is set, each Windows job:
    The updater `.sig` is then computed over the signed bytes.
 5. Fails if any shipped binary isn't validly signed. The release stays a draft.
 
-When it isn't set, the build still runs and warns that the Windows installers
-are unsigned. Local builds never sign; `tauri.conf.json` has no signing block.
+To test the configuration, run `gh workflow run release.yml --ref main -f signing_only=true`.
+The check signs a temporary DLL and verifies its publisher signature and timestamp
+on Windows. It creates no draft or release assets. For an Azure 403, check the
+[account region](https://learn.microsoft.com/azure/trusted-signing/how-to-signing-integrations),
+[profile status and signer role](https://learn.microsoft.com/azure/trusted-signing/faq).
+Local builds still use the unsigned development configuration.
 
 ### Check a downloaded installer
 
