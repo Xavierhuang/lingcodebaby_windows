@@ -302,28 +302,8 @@ jobs:
           $release = "src-tauri/target/$triple/release"
           $installers = @(Get-ChildItem -File "$release/bundle/nsis/*-setup.exe")
           if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer for $triple." }
-          $product = $installers + @(Get-Item "$release/lingcodebaby.exe")
-          foreach ($file in $product) {
-            $sig = Get-AuthenticodeSignature -FilePath $file.FullName
-            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
-                $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'lingcode') {
-              throw "Expected a valid, timestamped lingcode signature on $($file.Name)."
-            }
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
-            Write-Host "Verified publisher and timestamp for $($file.Name) SHA256 $hash"
-          }
-          $check = $product +
-                   @(Get-ChildItem -Recurse -File src-tauri/binaries/quinny, src-tauri/binaries/claude -Include *.exe, *.dll, *.pyd)
-          $bad = $check | Where-Object { (Get-AuthenticodeSignature -FilePath $_.FullName).Status -ne 'Valid' }
-          $check | ForEach-Object {
-            $sig = Get-AuthenticodeSignature -FilePath $_.FullName
-            "{0,-8} {1}  [{2}]" -f $sig.Status, $_.Name, $sig.SignerCertificate.Subject
-          } | Select-Object -First 15
-          if ($bad) {
-            $bad | ForEach-Object { Write-Host "::error::unsigned: $($_.FullName)" }
-            throw "$($bad.Count) shipped Windows binaries are not validly signed."
-          }
-          Write-Host "All $($check.Count) Windows binaries are validly signed."
+          $arch = if ($triple -like 'aarch64-*') { 'arm64' } else { 'x64' }
+          ./scripts/verify-windows.ps1 -Installer $installers[0].FullName -Arch $arch
 
   check-signing:
     if: github.event_name == 'workflow_dispatch' && inputs.signing_only && github.ref == 'refs/heads/main'
