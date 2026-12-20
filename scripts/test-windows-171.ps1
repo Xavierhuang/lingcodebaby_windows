@@ -1,5 +1,6 @@
 # Exercise only the official public 1.7.1 builds on disposable GitHub VMs.
-param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string] $Arch)
+param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string] $Arch,
+    [Parameter(Mandatory)][ValidateSet('PowerShell','Browser')][string] $Source)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:TEST_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -45,7 +46,11 @@ function Test-Policy {
 Invoke-WebRequest $url -OutFile $setup
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $hashes[$Arch]) { throw 'Download hash mismatch' }
 # Preserve an internet-zone marker on the installer, as a browser would.
-Set-Content -LiteralPath $setup -Stream Zone.Identifier -Encoding ascii -Value @('[ZoneTransfer]','ZoneId=3',"HostUrl=$url")
+if ($Source -eq 'Browser') {
+    Set-Content -LiteralPath $setup -Stream Zone.Identifier -Encoding ascii -Value @('[ZoneTransfer]','ZoneId=3',"HostUrl=$url")
+}
+$zone = Get-Content -LiteralPath $setup -Stream Zone.Identifier -ErrorAction SilentlyContinue | Where-Object {$_ -like 'ZoneId=*'}
+Write-Host "SCENARIO $Source zone=$zone"
 Assert-Publisher $setup
 if (Test-Path $dir) { throw 'The install target must be new' }
 $mode = Test-Policy
@@ -78,8 +83,22 @@ Write-Host "POLICY BEFORE INSTALL $mode"
 $logEnabled = (Get-WinEvent -ListLog $log -ErrorAction Stop).IsEnabled
 $start = Get-Date
 function Invoke-Setup([string]$Path,[string]$Arguments) {
-    $proc = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
-    if (!$proc.WaitForExit(150000)) { throw "Timeout running $Path" }
+    Write-Host "STAGE requesting launch of $([IO.Path]::GetFileName($Path))"
+    $job = Start-ThreadJob -ArgumentList $Path,$Arguments -ScriptBlock {
+        param($filePath,$params)
+        Start-Process -FilePath $filePath -ArgumentList $params -PassThru -ErrorAction Stop
+    }
+    if (!(Wait-Job $job -Timeout 18)) {
+        Write-Host "DIAG installer request pending"
+        Get-Process | Where-Object {$_.MainWindowHandle -ne 0 -or $_.ProcessName -match 'smartscreen|lingcodebaby|consent'} | ForEach-Object {
+            Write-Host "DIAG process $($_.ProcessName) title $($_.MainWindowTitle)"
+        }
+        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1
+        throw "Launch is waiting on the Windows desktop"
+    }
+    $proc = Receive-Job $job -ErrorAction Stop
+    Write-Host "STAGE process started $($proc.Id)"
+    if (!$proc.WaitForExit(95000)) { throw "Timeout running $Path" }
     Write-Host "PROCESS $([IO.Path]::GetFileName($Path)) exit $($proc.ExitCode)"
     if ($proc.ExitCode -ne 0) { throw "Failed to run $Path" }
 }

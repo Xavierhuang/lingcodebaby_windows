@@ -15,10 +15,19 @@ jobs:
         include:
           - os: windows-11-arm
             arch: arm64
+            source: PowerShell
           - os: windows-11-arm
             arch: x64
+            source: PowerShell
           - os: windows-2025
             arch: x64
+            source: PowerShell
+          - os: windows-11-arm
+            arch: arm64
+            source: Browser
+          - os: windows-11-arm
+            arch: x64
+            source: Browser
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -26,10 +35,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Download and test the public installer
+        timeout-minutes: 5
         shell: pwsh
         env:
           TEST_ENVIRONMENT: ${{ runner.environment }}
-        run: ./scripts/test-windows-171.ps1 -Arch ${{ matrix.arch }}
+        run: ./scripts/test-windows-171.ps1 -Arch ${{ matrix.arch }} -Source ${{ matrix.source }}
       - name: Check every binary in the signed installer
         if: always()
         shell: pwsh
