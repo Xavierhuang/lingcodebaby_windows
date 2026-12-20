@@ -1,0 +1,38 @@
+name: Windows 1.7.1 install and Smart App Control test
+on:
+  push:
+    branches: [test/windows-1.7.1-signed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            arch: arm64
+          - os: windows-11-arm
+            arch: x64
+          - os: windows-2025
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and test the public installer
+        shell: pwsh
+        env:
+          TEST_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/test-windows-171.ps1 -Arch ${{ matrix.arch }}
+      - name: Check every binary in the signed installer
+        if: always()
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'LingCodeBaby_1.7.1_${{ matrix.arch }}-setup.exe'
+          ./scripts/verify-windows.ps1 -Installer $setup -Arch ${{ matrix.arch }}

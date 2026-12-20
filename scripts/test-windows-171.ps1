@@ -1,0 +1,133 @@
+# Exercise only the official public 1.7.1 builds on disposable GitHub VMs.
+param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string] $Arch)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if ($env:TEST_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+    throw 'This integration test requires a disposable GitHub-hosted Windows runner.'
+}
+$os = Get-CimInstance Win32_OperatingSystem
+Write-Host "System $($os.Caption) build $($os.BuildNumber) runner $env:RUNNER_ARCH installer $Arch"
+$hashes = @{
+    x64 = '4acb37be71c1e4829b7e8b02a683ae8cbfffcbcdbab36a6218edeef730cb4cbf'
+    arm64 = 'f138611043b0e1d2f35c77ed733d87e4d078c533bded22b38170444198114f7e'
+}
+$file = "LingCodeBaby_1.7.1_$Arch-setup.exe"
+$url = "https://lingcode.dev/lingcodebaby/$file"
+$setup = Join-Path $env:RUNNER_TEMP $file
+$dir = Join-Path $env:LOCALAPPDATA 'LingCodeBaby171Test'
+$app = Join-Path $dir 'lingcodebaby.exe'
+$uninstall = Join-Path $dir 'uninstall.exe'
+$log = 'Microsoft-Windows-CodeIntegrity/Operational'
+function Assert-Publisher([string]$Path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+        $sig.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'lingcode') {
+        throw "Unexpected signature on $Path ($($sig.Status))"
+    }
+    Write-Host "TRUSTED $([IO.Path]::GetFileName($Path)) lingcode with timestamp"
+}
+function Get-ActivePolicies {
+    if (!(Get-Command CiTool.exe -ErrorAction SilentlyContinue)) { return }
+    $list = CiTool.exe -lp -json | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'CiTool could not query policy state' }
+    foreach ($p in $list.Policies) {
+        if ("$($p.IsEnforced)" -eq 'True') { $p.FriendlyName }
+    }
+}
+function Test-Policy {
+    $policies = @(Get-ActivePolicies)
+    if ($policies -contains 'VerifiedAndReputableDesktop') { return 'ENFORCEMENT' }
+    if ($policies -contains 'VerifiedAndReputableDesktopEvaluationAuditNoISG') { return 'AUDIT_NO_ISG' }
+    if ($policies -contains 'VerifiedAndReputableDesktopEvaluationAudit') { return 'AUDIT' }
+    return 'NO_ACTIVE_SAC_TEST_POLICY'
+}
+
+Invoke-WebRequest $url -OutFile $setup
+if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $hashes[$Arch]) { throw 'Download hash mismatch' }
+# Preserve an internet-zone marker on the installer, as a browser would.
+Set-Content -LiteralPath $setup -Stream Zone.Identifier -Encoding ascii -Value @('[ZoneTransfer]','ZoneId=3',"HostUrl=$url")
+Assert-Publisher $setup
+if (Test-Path $dir) { throw 'The install target must be new' }
+$mode = Test-Policy
+Write-Host "Initial active policies: $((Get-ActivePolicies) -join ', ')"
+if ($mode -eq 'NO_ACTIVE_SAC_TEST_POLICY' -and (Get-Command CiTool.exe -ErrorAction SilentlyContinue)) {
+    # Microsoft's extra audit policy checks signatures without using cloud reputation.
+    # Never remove, disable or replace existing protections.
+    try {
+        $zip = Join-Path $env:RUNNER_TEMP 'sac.zip'
+        $polDir = Join-Path $env:RUNNER_TEMP 'sac'
+        Invoke-WebRequest 'https://download.microsoft.com/download/b/4/5/b45e7463-6ae0-461d-95ff-89cec7ce5159/SAC%20Audit%20Policies.zip' -OutFile $zip
+        if ((Get-FileHash $zip).Hash -ne 'd7d729412da6d1b759b460043b401961ef125f1b194574dfff1f53dd985b07c7') {
+            throw 'Unrecognized audit policy archive'
+        }
+        Expand-Archive $zip -DestinationPath $polDir
+        $audit = Join-Path $polDir 'SmartAppControlAuditNoISG.bin'
+        if ((Get-FileHash $audit).Hash -ne '90f45f0f469b2ceadbfa8ff3e9641f22a1e15400f313a8763d4cc7539d9c91c4') {
+            throw 'Unrecognized audit policy'
+        }
+        $cip = Join-Path $polDir '{5283AC0F-FFF1-49AE-ADA1-8A933130CAD6}.cip'
+        Copy-Item $audit $cip
+        CiTool.exe -up $cip
+        if ($LASTEXITCODE -ne 0) { throw "Audit policy activation returned $LASTEXITCODE" }
+        CiTool.exe -r
+        Start-Sleep -Seconds 3
+        $mode = Test-Policy
+    } catch { Write-Warning "Audit policy unavailable: $_" }
+}
+Write-Host "POLICY BEFORE INSTALL $mode"
+$logEnabled = (Get-WinEvent -ListLog $log -ErrorAction Stop).IsEnabled
+$start = Get-Date
+function Invoke-Setup([string]$Path,[string]$Arguments) {
+    $proc = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
+    if (!$proc.WaitForExit(150000)) { throw "Timeout running $Path" }
+    Write-Host "PROCESS $([IO.Path]::GetFileName($Path)) exit $($proc.ExitCode)"
+    if ($proc.ExitCode -ne 0) { throw "Failed to run $Path" }
+}
+
+try {
+    Invoke-Setup $setup "/S /D=$dir"
+    Assert-Publisher $app
+    Assert-Publisher $uninstall
+    $installed = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+    if ($installed -notlike '1.7.1*') { throw "Unexpected installed version $installed" }
+    Write-Host "INSTALLED $installed"
+    $gui = Start-Process -FilePath $app -WorkingDirectory $dir -PassThru
+    for ($i=0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        $gui.Refresh()
+        if ($gui.HasExited) { throw "App exited early with $($gui.ExitCode)" }
+        if ($gui.MainWindowHandle -ne 0 -and $gui.Responding) { break }
+    }
+    Start-Sleep -Seconds 5
+    $gui.Refresh()
+    $web = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=$($gui.Id)")
+    Write-Host "LAUNCH responding=$($gui.Responding) window=$($gui.MainWindowHandle) webview2=$($web.Count)"
+    if ($gui.HasExited -or !$gui.Responding -or $gui.MainWindowHandle -eq [IntPtr]::Zero -or !$web.Count) {
+        throw 'Could not confirm a responsive app window with a WebView2 process'
+    }
+    if (!$gui.CloseMainWindow() -or !$gui.WaitForExit(20000)) { throw 'Window did not close cleanly' }
+    Invoke-Setup $uninstall '/S'
+    for ($i=0; $i -lt 30 -and (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }
+    if (Test-Path $app) { throw 'Application remains installed after uninstall' }
+    Write-Host 'UNINSTALLED'
+} finally {
+    Start-Sleep -Seconds 4
+    $after = Test-Policy
+    Write-Host "POLICY AFTER TEST $after"
+    $errorsInQuery = @()
+    $events = @(Get-WinEvent -FilterHashtable @{LogName=$log;StartTime=$start;Id=3076,3077,3033,3034} -ErrorAction SilentlyContinue -ErrorVariable errorsInQuery)
+    $queryFailed = @($errorsInQuery | Where-Object { $_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*' })
+    if ($queryFailed.Count -or !$logEnabled) { throw 'Code Integrity event log unavailable' }
+    foreach ($event in $events) {
+        Write-Host "EVENT $($event.Id) $($event.Message -replace '\s+',' ')"
+    }
+    Write-Host "CODE INTEGRITY events=$($events.Count)"
+    if ($events.Message -match '(?i)lingcodebaby|nsis|ns[A-Za-z0-9]+\.tmp|uninstall\.exe|claude\.exe|quinny\.exe|msedgewebview2\.exe') {
+        throw 'Potential code integrity event for the installer or app. Inspect the log.'
+    }
+}
+if ($mode -ne $after -or $mode -eq 'NO_ACTIVE_SAC_TEST_POLICY') {
+    Write-Warning 'Install test completed without a confirmed Smart App Control test policy'
+} else {
+    Write-Host "RESULT $mode installation, launch and uninstallation passed"
+}
