@@ -300,7 +300,19 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $triple = '${{ matrix.rust-targets }}'
           $release = "src-tauri/target/$triple/release"
-          $check = @(Get-ChildItem "$release/bundle/nsis/*-setup.exe") + @(Get-Item "$release/lingcodebaby.exe") +
+          $installers = @(Get-ChildItem -File "$release/bundle/nsis/*-setup.exe")
+          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer for $triple." }
+          $product = $installers + @(Get-Item "$release/lingcodebaby.exe")
+          foreach ($file in $product) {
+            $sig = Get-AuthenticodeSignature -FilePath $file.FullName
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+                $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'lingcode') {
+              throw "Expected a valid, timestamped lingcode signature on $($file.Name)."
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+            Write-Host "Verified publisher and timestamp for $($file.Name) SHA256 $hash"
+          }
+          $check = $product +
                    @(Get-ChildItem -Recurse -File src-tauri/binaries/quinny, src-tauri/binaries/claude -Include *.exe, *.dll, *.pyd)
           $bad = $check | Where-Object { (Get-AuthenticodeSignature -FilePath $_.FullName).Status -ne 'Valid' }
           $check | ForEach-Object {
