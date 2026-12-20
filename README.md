@@ -15,14 +15,30 @@ A chat-first workspace, laid out like the Mac app's Simple mode:
   command"); *Show all steps* expands them. The composer has the model picker
   (Best quality / Fast / Cheap, plus LingModel) and Stop in place of Send.
 - **Panel** (right, 400 px, collapsible) — **Preview** of the folder's
-  `index.html`, **Files** (tree + [CodeMirror 6](https://codemirror.net/)
-  editor, find with Ctrl/Cmd+F), and **Review** (every file the agent edited
-  in this chat, with diffs).
+  `index.html`, **Files** (tree and tabbed [CodeMirror 6](https://codemirror.net/)
+  editor), and **Review** (click a changed filename to open it in Files).
 - **Top bar** — project name, *Run app* (reloads the preview), *Publish*
   (deploy to LingCode Cloud), and Settings.
 
 Plus **Deploy to LingCode Cloud** — tars the open folder and ships it to the
 LingCode Cloudflare Workers API.
+
+## Editing a project
+
+Use **Ctrl+P** to find a file by name, abbreviation or relative path.
+Quick Open skips hidden entries and common dependency and build folders.
+It scans up to 25,000 entries and displays the best 50 matches. Use the
+file tree or **File → Open** for files outside those results.
+
+Choose **Full editor** in Files or press **Ctrl+Shift+E** to give the editor
+the whole window. **Back to chat** restores the conversation and panel.
+**Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through files. **Ctrl+W** closes a tab.
+Each tab keeps its own selection, undo history and unsaved edits.
+
+**Ctrl+S** saves the active file. If the agent edits a file you are working on,
+your draft stays open. **Reload** takes the disk version after confirmation.
+**Save** asks before replacing a conflicting disk version. Closing the window
+or changing projects prompts you to save or discard edits.
 
 ## Architecture
 
@@ -57,8 +73,10 @@ Linux builds do not bundle Claude Code yet; install it from
 ## Develop / run
 
 ```bash
-cd desktop
-npm install
+npm ci
+npm test               # uses Node's TypeScript support, tested on Node.js 24
+npm run build          # type-check and build the frontend
+cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri dev      # hot-reload dev build
 ```
 

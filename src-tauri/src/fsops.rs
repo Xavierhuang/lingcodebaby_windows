@@ -290,6 +290,87 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "Not a UTF-8 text file".to_string())
 }
 
+#[derive(Serialize)]
+pub struct FileIndex {
+    files: Vec<String>,
+    truncated: bool,
+}
+
+// Only names cross the bridge. Walk off the UI thread, skip symlinks and
+// prune generated trees before descent. Bound work even for empty folders.
+#[tauri::command]
+pub async fn project_files(folder: String) -> Result<FileIndex, String> {
+    tauri::async_runtime::spawn_blocking(move || index_files(Path::new(&folder), 25_000))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn index_files(root: &Path, limit: usize) -> Result<FileIndex, String> {
+    if !root.is_dir() {
+        return Err("The project folder is unavailable.".into());
+    }
+    let entries = walkdir::WalkDir::new(root)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            let generated = entry.file_type().is_dir()
+                && matches!(
+                    name.as_ref(),
+                    "node_modules" | "target" | "dist" | "build" | "__pycache__"
+                );
+            !name.starts_with('.') && !generated
+        });
+    let mut files = Vec::new();
+    let mut truncated = false;
+    for (i, entry) in entries.enumerate() {
+        if i >= limit {
+            truncated = true;
+            break;
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if e.depth() == 0 => return Err(e.to_string()),
+            Err(_) => continue,
+        };
+        if entry.file_type().is_file() {
+            if let Ok(relative) = entry.path().strip_prefix(root) {
+                files.push(to_string(relative));
+            }
+        }
+    }
+    Ok(FileIndex { files, truncated })
+}
+
+#[cfg(test)]
+mod file_search_tests {
+    use super::index_files;
+    use std::fs;
+
+    #[test]
+    fn project_index_uses_relative_paths_and_skips_generated_and_hidden_files() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        for file in [
+            "src/main.rs",
+            "src/node_modules/nested/lib.js",
+            ".git/config",
+            ".env",
+            "README.md",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let mut result = index_files(&root, 100).unwrap();
+        result.files.sort();
+        assert_eq!(result.files, ["README.md", "src/main.rs"]);
+        assert!(!result.truncated);
+        assert!(index_files(&root, 1).unwrap().truncated);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(index_files(&root, 100).is_err());
+    }
+}
+
 #[tauri::command]
 pub fn write_text_file(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| e.to_string())

@@ -131,11 +131,17 @@ export function choiceDialog(message: string, buttons: string[]): Promise<number
       .join("");
     overlay.innerHTML = `<div class="modal"><div class="modal-title"></div><div class="modal-buttons">${btnHtml}</div></div>`;
     (overlay.querySelector(".modal-title") as HTMLElement).textContent = message;
-    overlay.querySelectorAll<HTMLButtonElement>(".modal-choice").forEach((el, i) => {
+    const choices = overlay.querySelectorAll<HTMLButtonElement>(".modal-choice");
+    choices.forEach((el, i) => {
       el.textContent = buttons[i];
       el.onclick = () => { overlay.remove(); resolve(Number(el.dataset.i)); };
     });
     document.body.appendChild(overlay);
+    const cancel = choices[buttons.indexOf("Cancel")];
+    if (cancel) {
+      cancel.focus();
+      overlay.onkeydown = e => { if (e.key === "Escape") cancel.click(); };
+    }
   });
 }
 
@@ -149,12 +155,16 @@ export function contextMenu(x: number, y: number, items: MenuAction[]) {
     const el = document.createElement("div");
     el.className = "ctx-item";
     el.textContent = it.label;
-    el.onclick = () => { menu.remove(); it.action(); };
+    el.onclick = () => { dismiss(); it.action(); };
     menu.appendChild(el);
   }
   menu.style.left = x + "px";
   menu.style.top = y + "px";
   document.body.appendChild(menu);
-  const dismiss = () => { menu.remove(); document.removeEventListener("mousedown", dismiss); };
+  const dismiss = (event?: MouseEvent) => {
+    if (event && menu.contains(event.target as Node)) return;
+    menu.remove();
+    document.removeEventListener("mousedown", dismiss);
+  };
   setTimeout(() => document.addEventListener("mousedown", dismiss), 0);
 }

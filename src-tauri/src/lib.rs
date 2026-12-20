@@ -78,6 +78,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
             &MenuItem::with_id(app, "new_quinny_project", "New Quinny Project…", true, Some("CmdOrCtrl+Shift+N"))?,
             &MenuItem::with_id(app, "open_file", "Open…", true, Some("CmdOrCtrl+O"))?,
             &MenuItem::with_id(app, "open_folder", "Open Folder…", true, Some("CmdOrCtrl+Shift+O"))?,
+            &MenuItem::with_id(app, "quick_open", "Quick Open…", true, Some("CmdOrCtrl+P"))?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "save", "Save", true, Some("CmdOrCtrl+S"))?,
             &PredefinedMenuItem::separator(app)?,
@@ -368,6 +369,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             fsops::list_dir,
+            fsops::project_files,
             fsops::read_text_file,
             fsops::write_text_file,
             fsops::create_file,

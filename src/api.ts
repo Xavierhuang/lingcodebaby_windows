@@ -53,6 +53,7 @@ export interface StoredHistory {
 
 export const api = {
   listDir: (path: string) => invoke<DirEntry[]>("list_dir", { path }),
+  projectFiles: (folder: string) => invoke<{ files: string[]; truncated: boolean }>("project_files", { folder }),
   readFile: (path: string) => invoke<string>("read_text_file", { path }),
   writeFile: (path: string, contents: string) => invoke<void>("write_text_file", { path, contents }),
   createFile: (parent: string, name: string) => invoke<string>("create_file", { parent, name }),

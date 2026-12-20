@@ -1,8 +1,9 @@
-import { EditorState, Compartment } from "@codemirror/state";
+import { EditorState, Compartment, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { indentUnit, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
-import { searchKeymap, openSearchPanel, findNext, findPrevious } from "@codemirror/search";
+import { indentUnit, syntaxHighlighting, HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, StreamLanguage } from "@codemirror/language";
+import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 
 import { javascript } from "@codemirror/lang-javascript";
@@ -11,8 +12,14 @@ import { json } from "@codemirror/lang-json";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { php } from "@codemirror/lang-php";
-import { StreamLanguage } from "@codemirror/language";
-import { c } from "@codemirror/legacy-modes/mode/clike";
+import { rust } from "@codemirror/lang-rust";
+import { markdown } from "@codemirror/lang-markdown";
+import { go } from "@codemirror/legacy-modes/mode/go";
+import { swift } from "@codemirror/legacy-modes/mode/swift";
+import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { yaml } from "@codemirror/legacy-modes/mode/yaml";
+import { c, cpp, csharp, java, kotlin, objectiveC, objectiveCpp } from "@codemirror/legacy-modes/mode/clike";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 
 // Xcode-Light-like palette, matching the original SyntaxHighlighter colours.
@@ -25,6 +32,9 @@ const xcodeLight = HighlightStyle.define([
   { tag: [t.meta, t.processingInstruction], color: "#643820" },
   { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#6c36a9" },
   { tag: [t.propertyName, t.attributeName], color: "#3f6e75" },
+  { tag: [t.heading, t.strong], fontWeight: "bold" },
+  { tag: t.emphasis, fontStyle: "italic" },
+  { tag: t.link, color: "var(--link)", textDecoration: "underline" },
   { tag: t.tagName, color: "#aa0d91" },
 ]);
 
@@ -41,6 +51,9 @@ const xcodeDark = HighlightStyle.define([
   { tag: [t.meta, t.processingInstruction], color: "#fd8f3f" },
   { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#67b7a4" },
   { tag: [t.propertyName, t.attributeName], color: "#b281eb" },
+  { tag: [t.heading, t.strong], fontWeight: "bold" },
+  { tag: t.emphasis, fontStyle: "italic" },
+  { tag: t.link, color: "var(--link)", textDecoration: "underline" },
   { tag: t.tagName, color: "#fc5fa3" },
 ]);
 
@@ -86,80 +99,87 @@ function appearanceExtensions(dark: boolean) {
           borderRight: "1px solid var(--border)",
         },
         ".cm-activeLineGutter": { backgroundColor: "var(--hover)" },
-        ".cm-selectionBackground, ::selection": { backgroundColor: "var(--sel)" },
+        ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
+          backgroundColor: "color-mix(in srgb, var(--primary) 25%, transparent)",
+        },
+        "&.cm-focused .cm-matchingBracket": {
+          backgroundColor: "color-mix(in srgb, var(--primary) 20%, transparent)", outline: "1px solid var(--link)",
+        },
+        "&.cm-focused .cm-nonmatchingBracket": { outline: "1px solid var(--error)" },
+        ".cm-foldPlaceholder": { backgroundColor: "var(--panel)", color: "var(--link)", borderColor: "var(--border)" },
       },
       { dark },
     ),
   ];
 }
 
-function langForPath(path: string) {
-  const name = path.split(/[\\/]/).pop()!.toLowerCase();
-  if (name === "makefile" || name.endsWith(".mk")) return StreamLanguage.define(shell);
-  const ext = name.includes(".") ? name.split(".").pop()! : "";
-  switch (ext) {
-    case "js": case "jsx": case "mjs": case "cjs": case "ts": case "tsx":
-      return javascript({ jsx: ext.includes("x"), typescript: ext.startsWith("t") });
-    case "py": case "pyw": return python();
-    case "json": return json();
-    case "css": return css();
-    case "html": case "htm": return html();
-    case "php": return php();
-    case "c": case "h": case "cpp": case "cc": case "hpp": case "m": case "mm":
-      return StreamLanguage.define(c);
-    case "sh": case "bash": case "zsh": return StreamLanguage.define(shell);
-    case "qn": case "quinny": return quinny;
-    default: return [];
-  }
+// Keep the status label and the parser in the same table. Reuse stream
+// languages across files so each tab doesn't allocate a new set of tags.
+const languages = new Map<string, { name: string; support: Extension }>();
+function register(extensions: string, name: string, support: Extension) {
+  for (const ext of extensions.split(" ")) languages.set(ext, { name, support });
+}
+register("js mjs cjs", "JavaScript", javascript());
+register("jsx", "JavaScript JSX", javascript({ jsx: true }));
+register("ts mts cts", "TypeScript", javascript({ typescript: true }));
+register("tsx", "TypeScript JSX", javascript({ typescript: true, jsx: true }));
+register("py pyw", "Python", python());
+register("json", "JSON", json());
+register("css", "CSS", css());
+register("html htm", "HTML", html());
+register("php", "PHP", php());
+register("rs", "Rust", rust());
+register("md markdown mdown mkd", "Markdown", markdown());
+register("c h", "C", StreamLanguage.define(c));
+register("cpp cc cxx hpp hxx", "C++", StreamLanguage.define(cpp));
+register("m", "Objective-C", StreamLanguage.define(objectiveC));
+register("mm", "Objective-C++", StreamLanguage.define(objectiveCpp));
+register("cs", "C#", StreamLanguage.define(csharp));
+register("java", "Java", StreamLanguage.define(java));
+register("kt kts", "Kotlin", StreamLanguage.define(kotlin));
+register("swift", "Swift", StreamLanguage.define(swift));
+register("go", "Go", StreamLanguage.define(go));
+register("ps1 psm1 psd1", "PowerShell", StreamLanguage.define(powerShell));
+register("toml", "TOML", StreamLanguage.define(toml));
+register("yaml yml", "YAML", StreamLanguage.define(yaml));
+register("sh bash zsh", "Shell", StreamLanguage.define(shell));
+register("mk", "Makefile", StreamLanguage.define(shell));
+register("qn quinny", "Quinny", quinny);
+
+function languageFor(path: string) {
+  const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  const ext = name === "makefile" ? "mk" : name.includes(".") ? name.split(".").pop()! : "";
+  return languages.get(ext);
 }
 
-export class CodeEditor {
-  view: EditorView;
-  onChange: () => void = () => {};
+export function languageName(path: string) {
+  return languageFor(path)?.name ?? "Plain Text";
+}
 
-  constructor(parent: HTMLElement, dark = false) {
-    const state = EditorState.create({
-      doc: "",
-      extensions: [
-        lineNumbers(),
-        history(),
-        drawSelection(),
-        highlightActiveLine(),
-        indentUnit.of("    "),
-        EditorState.tabSize.of(4),
-        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-        appearance.of(appearanceExtensions(dark)),
-        language.of([]),
-        EditorView.lineWrapping,
-        EditorView.updateListener.of((u) => {
-          if (u.docChanged) this.onChange();
-        }),
-      ],
-    });
-    this.view = new EditorView({ state, parent });
-  }
+export function setEditorLanguage(path: string) {
+  return language.reconfigure(languageFor(path)?.support ?? []);
+}
 
-  /** Swap the syntax palette and CodeMirror's base theme in place — no reload,
-   *  no loss of the open document, cursor or undo history. */
-  setDark(dark: boolean) {
-    this.view.dispatch({ effects: appearance.reconfigure(appearanceExtensions(dark)) });
-  }
+export function setEditorTheme(dark: boolean) {
+  return appearance.reconfigure(appearanceExtensions(dark));
+}
 
-  setContent(text: string, path: string) {
-    this.view.dispatch({
-      changes: { from: 0, to: this.view.state.doc.length, insert: text },
-      effects: language.reconfigure(langForPath(path) as any),
-    });
-    // Reset history baseline so a freshly-loaded file isn't "undoable" to empty.
-    this.view.dispatch({ selection: { anchor: 0 } });
-  }
-
-  getContent(): string {
-    return this.view.state.doc.toString();
-  }
-
-  openFind() { openSearchPanel(this.view); this.view.focus(); }
-  findNext() { findNext(this.view); }
-  findPrev() { findPrevious(this.view); }
-  focus() { this.view.focus(); }
+// Each document owns a state. Loading a file by replacing the previous
+// document's text makes Undo restore the other file's contents.
+export function createEditorState(text: string, path: string, dark = false) {
+  return EditorState.create({
+    doc: text,
+    extensions: [
+      lineNumbers(), foldGutter(), history(), drawSelection(), highlightActiveLine(),
+      indentUnit.of("    "), EditorState.tabSize.of(4), indentOnInput(),
+      bracketMatching(), closeBrackets(), autocompletion(),
+      keymap.of([
+        ...closeBracketsKeymap, indentWithTab, ...defaultKeymap,
+        ...historyKeymap, ...searchKeymap, ...foldKeymap,
+      ]),
+      appearance.of(appearanceExtensions(dark)),
+      language.of(languageFor(path)?.support ?? []),
+      EditorView.lineWrapping,
+    ],
+  });
 }

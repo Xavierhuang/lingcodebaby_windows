@@ -1,7 +1,8 @@
 import "./styles.css";
 import { api, type RunTarget } from "./api";
 import { FileTree } from "./tree";
-import { CodeEditor } from "./editor";
+import { FilesEditor } from "./files";
+import { quickOpen } from "./quick-open";
 import { ChatPanel } from "./chat";
 import { ChatStore, ConversationsPane } from "./conversations";
 import { PanelPane } from "./panel";
@@ -72,7 +73,7 @@ const conversations = new ConversationsPane(conversationsEl);
 const chat = new ChatPanel(el(".chat-body"));
 const panel = new PanelPane(panelEl);
 const tree = new FileTree(panel.treeHost);
-const editor = new CodeEditor(panel.editorHost, isDark());
+const editor = new FilesEditor(panel.editorHost, isDark());
 
 chat.setModelOptions(MODEL_NAMES, currentModel);
 
@@ -107,8 +108,6 @@ function setAppearance(mode: Appearance, persist = true) {
   if (persist) persistPrefs();
 }
 
-let currentFile: string | null = null;
-let dirty = false;
 let folder: string | null = null;
 let store: ChatStore | null = null;
 /** What Run app starts for the open folder (runapp.rs); null = nothing yet. */
@@ -159,15 +158,16 @@ chat.setShowAllSteps(lsGet(LS.steps) === "1");
 chat.getCwd = () => folder;
 chat.getModel = () => currentModel;
 chat.onFilesModified = async () => {
-  await tree.refreshAll();
-  if (currentFile) await reloadCurrentFromDisk();
+  await Promise.all([tree.refreshAll(), editor.refresh()]);
   panel.setReview(chat.editedFiles());
   panel.reloadPreview();
 };
 // The agent wrote a file — show it in the Files tab's editor, like the Mac
 // ClaudeChatDelegate claudeChat:didWriteFileAtPath: hook does.
 chat.onFileWritten = async (path) => {
-  if (path && path !== currentFile) await openFile(path, false);
+  if (!path) return;
+  if (editor.editing) await editor.refresh();
+  else await openFile(projectFile(path), false);
 };
 chat.onAskUser = async () => {
   try {
@@ -192,7 +192,24 @@ conversations.onDelete = (id) => deleteChat(id);
 conversations.onSwitchProject = () => doOpenFolder();
 
 tree.onOpenFile = (path) => openFile(path, true);
-editor.onChange = () => { if (!dirty) { dirty = true; updateFileHead(); } };
+tree.onRename = (from, to) => editor.rename(from, to);
+tree.canTrash = path => editor.canTrash(path);
+tree.onTrash = path => editor.trashed(path);
+panel.onReviewFile = path => void openFile(projectFile(path), true);
+panel.onQuickOpen = () => {
+  if (!folder) { void doOpenFile(); return; }
+  const project = folder;
+  void quickOpen(project, path => {
+    if (project === folder) void openFile(projectFile(path), true);
+  });
+};
+editor.onSelection = path => tree.selectPath(path);
+editor.onDirtyChange = updateTitle;
+editor.onSaved = () => panel.reloadPreview();
+getCurrentWindow().onCloseRequested(async event => {
+  document.querySelector<HTMLDialogElement>(".quick-open")?.close();
+  if (!await editor.canClose()) event.preventDefault();
+}).catch(error => console.error("Could not register the unsaved changes prompt", error));
 
 runBtn.onclick = () => runApp();
 publishBtn.onclick = () => runDeploy(folder);
@@ -359,46 +376,14 @@ async function openLatestOrNew() {
 }
 
 // ---- files -----------------------------------------------------------------
+function projectFile(path: string) {
+  if (!folder || /^(?:[a-z]:|[\\/])/i.test(path)) return path;
+  return folder.replace(/[\\/]+$/, "") + "/" + path.replace(/^\.[\\/]/, "");
+}
+
 async function openFile(path: string, focus: boolean) {
-  try {
-    const text = await api.readFile(path);
-    currentFile = path;
-    dirty = false;
-    editor.setContent(text, path);
-    panel.select("files");
-    if (focus) editor.focus();
-    updateFileHead();
-  } catch (e) {
-    await alertDialog("Couldn't open file: " + String(e));
-  }
-}
-
-async function reloadCurrentFromDisk() {
-  if (!currentFile) return;
-  try {
-    const text = await api.readFile(currentFile);
-    if (text !== editor.getContent()) {
-      editor.setContent(text, currentFile);
-      dirty = false;
-      updateFileHead();
-    }
-  } catch { /* file may have been deleted */ }
-}
-
-async function saveFile() {
-  if (!currentFile) {
-    const path = await open({ directory: false, multiple: false, title: "Save As" });
-    if (!path || typeof path !== "string") return;
-    currentFile = path;
-  }
-  try {
-    await api.writeFile(currentFile, editor.getContent());
-    dirty = false;
-    updateFileHead();
-    panel.reloadPreview();
-  } catch (e) {
-    await alertDialog("Couldn't save: " + String(e));
-  }
+  panel.showFiles();
+  await editor.open(path, focus);
 }
 
 async function doOpenFile() {
@@ -413,10 +398,10 @@ async function doOpenFolder() {
 
 async function loadFolder(picked: string) {
   const path = projectRootFor(picked);
+  if (!await editor.canClose()) return;
   folder = path;
   store = new ChatStore(path);
-  currentFile = null;
-  dirty = false;
+  editor.reset();
   await tree.setRoot(path);
   conversations.setProject(baseName(path));
   projectName.textContent = baseName(path);
@@ -427,7 +412,6 @@ async function loadFolder(picked: string) {
   panel.hasFolder = true;
   await refreshRunTarget();
   chat.setStore(path, store);
-  updateFileHead();
   updateTitle();
   await openLatestOrNew();
   // Wire the LingCode Cloud backend for signed-in users and say so once — the
@@ -480,15 +464,10 @@ function baseName(p: string): string {
   return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 }
 
-function updateFileHead() {
-  panel.fileHead.textContent = currentFile ? (dirty ? "• " : "") + baseName(currentFile) : "No file open";
-  panel.fileHead.classList.toggle("faint", !currentFile);
-  updateTitle();
-}
-
 function updateTitle() {
   const name = folder ? baseName(folder) : "LingCodeBaby";
-  const t = (dirty ? "• " : "") + name + (folder ? " — LingCodeBaby" : "");
+  const t = (editor.dirty ? "• " : "") + name + (folder ? " — LingCodeBaby" : "");
+  if (document.title === t) return;
   document.title = t;
   getCurrentWindow().setTitle(t).catch(() => {});
 }
@@ -641,22 +620,34 @@ async function doSignOut() {
 
 // ---- keyboard (in-webview, complements native menu accelerators) ----
 window.addEventListener("keydown", (e) => {
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(); }
-});
+  if (e.defaultPrevented || e.altKey || !(e.ctrlKey || e.metaKey) || document.querySelector(".modal-overlay")) return;
+  const key = e.key.toLowerCase();
+  if (key === "p" && !e.shiftKey) panel.onQuickOpen();
+  else if (document.querySelector(".quick-open")) return;
+  else if (key === "s") void editor.save();
+  else if (key === "e" && e.shiftKey) panel.toggleEditor();
+  else if (panel.showingFiles && key === "w" && !e.shiftKey) void editor.close();
+  else if (panel.showingFiles && key === "tab") editor.cycle(e.shiftKey ? -1 : 1);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}, { capture: true }); // Handle workspace shortcuts before CodeMirror's platform keymaps.
 
 // ---- native menu events (the menus still exist; the UI just has homes too) ----
 listen<string>("menu", async (ev) => {
   const id = ev.payload;
+  if (document.querySelector(".modal-overlay, .quick-open") &&
+      ["quick_open", "open_file", "open_folder", "save", "find", "find_next", "find_prev"].includes(id)) return;
   if (id.startsWith("model:")) { setModel(id.slice("model:".length)); return; }
   if (id.startsWith("appearance:")) { setAppearance(id.slice("appearance:".length) as Appearance); return; }
   switch (id) {
+    case "quick_open": panel.onQuickOpen(); break;
     case "remote_settings": void openSettings(); break;
     case "invite_helper": void inviteHelper(); break;
     case "open_file": await doOpenFile(); break;
     case "open_folder": await doOpenFolder(); break;
     case "new_quinny_project": await doNewQuinnyProject(); break;
-    case "save": await saveFile(); break;
+    case "save": await editor.save(); break;
     case "deploy": await runDeploy(folder); break;
     case "custom_endpoint": await showEndpointSheet(); break;
     case "anthropic_key": await doConfigureAnthropicKey(); break;
@@ -665,9 +656,9 @@ listen<string>("menu", async (ev) => {
     case "codex_signin": await doCodexSignIn(); break;
     case "codex_install": await doCodexInstall(); break;
     case "welcome": await showOnboarding(false); break;
-    case "find": panel.select("files"); editor.openFind(); break;
-    case "find_next": editor.findNext(); break;
-    case "find_prev": editor.findPrev(); break;
+    case "find": panel.showFiles(); editor.find(); break;
+    case "find_next": panel.showFiles(); editor.find(1); break;
+    case "find_prev": panel.showFiles(); editor.find(-1); break;
     case "check_updates": await checkForUpdates(false); break;
     case "stop_claude": chat.abort(); break;
     case "new_conversation": await newChat(); break;

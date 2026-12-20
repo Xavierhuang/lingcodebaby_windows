@@ -15,10 +15,12 @@ export class PanelPane {
   onCollapsedChange: (collapsed: boolean) => void = () => {};
   /** The empty preview's Run app button; main.ts decides what running means. */
   onRunApp: () => void = () => {};
+  onReviewFile: (path: string) => void = () => {};
+  onQuickOpen: () => void = () => {};
   /** Hosts main.ts mounts the file tree and the editor into. */
   readonly treeHost: HTMLElement;
   readonly editorHost: HTMLElement;
-  readonly fileHead: HTMLElement;
+  private expandButton: HTMLButtonElement;
 
   private root: HTMLElement;
   private strip: HTMLElement;
@@ -38,6 +40,7 @@ export class PanelPane {
     root.innerHTML = `
       <div class="panel-head">
         <div class="tab-strip"></div>
+        <button class="btn sm expand-editor" title="Toggle full editor (Ctrl+Shift+E)" hidden>Full editor</button>
         <button class="btn icon collapse" title="Hide panel">⟩</button>
       </div>
       <div class="panel-body">
@@ -50,8 +53,11 @@ export class PanelPane {
         </div>
         <div class="tab-pane" data-tab="files">
           <div class="files-split">
-            <div class="files-tree"></div>
-            <div class="files-editor"><div class="file-head"><span class="file-name faint">No file open</span></div><div class="cm-host"></div></div>
+            <div class="files-browser">
+              <button class="open-by-name" title="Quick Open (Ctrl+P)">Find a file…<kbd>Ctrl P</kbd></button>
+              <div class="files-tree"></div>
+            </div>
+            <div class="files-editor"></div>
           </div>
         </div>
         <div class="tab-pane" data-tab="review">
@@ -71,8 +77,10 @@ export class PanelPane {
     this.reviewList = root.querySelector(".review-list") as HTMLElement;
     this.reviewHead = root.querySelector(".review-head") as HTMLElement;
     this.treeHost = root.querySelector(".files-tree") as HTMLElement;
-    this.editorHost = root.querySelector(".cm-host") as HTMLElement;
-    this.fileHead = root.querySelector(".file-name") as HTMLElement;
+    this.editorHost = root.querySelector(".files-editor") as HTMLElement;
+    this.expandButton = root.querySelector(".expand-editor") as HTMLButtonElement;
+    this.expandButton.onclick = () => this.toggleEditor();
+    root.querySelector<HTMLButtonElement>(".open-by-name")!.onclick = () => this.onQuickOpen();
     (root.querySelector(".btn.collapse") as HTMLButtonElement).onclick = () => this.setCollapsed(true);
     (root.querySelector(".btn.reload") as HTMLButtonElement).onclick = () => this.reloadPreview();
     (root.querySelector(".run-preview") as HTMLButtonElement).onclick = () => this.onRunApp();
@@ -83,6 +91,7 @@ export class PanelPane {
   }
 
   select(tab: TabKind) {
+    if (tab !== "files") this.expand(false);
     this.selected = tab;
     for (const k of Object.keys(this.panes) as TabKind[]) this.panes[k].classList.toggle("active", k === tab);
     this.renderStrip();
@@ -96,6 +105,23 @@ export class PanelPane {
     this.onCollapsedChange(collapsed);
   }
   isCollapsed() { return this.collapsed; }
+  get showingFiles() { return !this.collapsed && this.selected === "files"; }
+
+  showFiles() {
+    this.setCollapsed(false);
+    this.select("files");
+  }
+
+  toggleEditor() {
+    this.showFiles();
+    this.expand(!this.root.classList.contains("expanded"));
+  }
+
+  private expand(on: boolean) {
+    this.root.classList.toggle("expanded", on);
+    this.expandButton.textContent = on ? "Back to chat" : "Full editor";
+    this.expandButton.setAttribute("aria-pressed", String(on));
+  }
 
   /** Point the Preview tab at the folder's index.html (or the empty state). */
   setPreview(indexPath: string | null) {
@@ -150,9 +176,11 @@ export class PanelPane {
     for (const it of items) {
       const box = document.createElement("div");
       box.className = "review-file";
-      const name = document.createElement("div");
+      const name = document.createElement("button");
       name.className = "name";
       name.textContent = it.file;
+      name.title = "Open in editor";
+      name.onclick = () => this.onReviewFile(it.file);
       const pre = document.createElement("pre");
       for (const line of it.diff.split("\n")) {
         const span = document.createElement("span");
@@ -170,6 +198,7 @@ export class PanelPane {
     this.strip.innerHTML = "";
     const head = this.root.querySelector(".panel-head") as HTMLElement;
     const collapseBtn = head.querySelector(".btn.collapse") as HTMLButtonElement;
+    this.expandButton.hidden = !this.showingFiles;
     if (this.collapsed) {
       const cur = TABS.find((t) => t.kind === this.selected)!;
       const show = document.createElement("button");

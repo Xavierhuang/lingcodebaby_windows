@@ -32,6 +32,19 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
     case "remote_register": return ({ hostId: "mock-host", name: "mock-pc", wsUrl: `ws://127.0.0.1:${remotePort()}` }) as T;
     case "set_prefs": prefs = a.prefs; return undefined as T;
     case "list_dir": if (!dirs.has(a.path)) throw new Error("no such dir"); return listDir(a.path) as T;
+    case "project_files": return {
+      files: [...files.keys()].filter(f => f.startsWith(a.folder + "/")).map(f => f.slice(a.folder.length + 1))
+        .filter(f => !f.split("/").some(part => part.startsWith("."))),
+      truncated: false,
+    } as T;
+    case "rename_path": {
+      const path = a.from.slice(0, a.from.lastIndexOf("/") + 1) + a.toName;
+      const text = files.get(a.from);
+      if (text === undefined || files.has(path)) throw new Error("Could not rename");
+      files.delete(a.from);
+      files.set(path, text);
+      return path as T;
+    }
     case "read_text_file": { const v = files.get(a.path); if (v === undefined) throw new Error("no such file"); return v as T; }
     case "write_text_file": files.set(a.path, a.contents); { const d = a.path.slice(0, a.path.lastIndexOf("/")); dirs.add(d); } return undefined as T;
     case "create_dir": { const p = `${a.parent}/${a.name}`; if (dirs.has(p)) throw new Error("exists"); dirs.add(p); return p as T; }
@@ -109,8 +122,10 @@ export function convertFileSrc(path: string): string {
 export async function listen<T>(_name: string, _cb: (ev: { payload: T }) => void): Promise<() => void> { return () => {}; }
 export const UserAttentionType = { Informational: 2 } as const;
 export function getCurrentWindow() {
-  return { setTitle: async (_t: string) => {}, isFocused: async () => true, requestUserAttention: async (_k: number) => {} };
+  return { setTitle: async (_t: string) => {}, isFocused: async () => true, requestUserAttention: async (_k: number) => {},
+    onCloseRequested: async () => () => {} };
 }
+export async function save() { return `${FOLDER}/untitled.txt`; }
 export async function open(opts: any): Promise<string | null> {
   return opts && opts.directory ? FOLDER : `${FOLDER}/index.html`;
 }

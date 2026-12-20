@@ -1,4 +1,5 @@
 import { api, DirEntry } from "./api";
+import { pathKey } from "./file-tabs";
 import { promptText, confirmDialog, alertDialog, contextMenu, MenuAction } from "./ui";
 
 interface TreeNode {
@@ -35,17 +36,25 @@ function fileIcon(name: string): string {
 export class FileTree {
   rootPath: string | null = null;
   onOpenFile: (path: string) => void = () => {};
+  onRename: (from: string, to: string) => void = () => {};
+  canTrash: (path: string) => boolean = () => true;
+  onTrash: (path: string) => void = () => {};
   private container: HTMLElement;
   private selectedEl: HTMLElement | null = null;
+  private currentPath = "";
+  private generation = 0;
 
   constructor(container: HTMLElement) {
     this.container = container;
   }
 
   async setRoot(path: string) {
+    const generation = ++this.generation;
     this.rootPath = path;
-    this.container.innerHTML = "";
     const entries = await api.listDir(path);
+    if (generation !== this.generation) return;
+    this.container.replaceChildren();
+    this.selectedEl = null;
     for (const e of entries) this.renderNode(e, this.container, 0);
   }
 
@@ -56,6 +65,8 @@ export class FileTree {
   private renderNode(entry: DirEntry, parent: HTMLElement, depth: number) {
     const el = document.createElement("div");
     el.className = "node";
+    el.dataset.path = pathKey(entry.path);
+    if (this.currentPath === el.dataset.path) this.select(el);
     el.style.paddingLeft = 8 + depth * 14 + "px";
     const node: TreeNode = { entry, el, expanded: false, loaded: false, depth };
 
@@ -92,6 +103,16 @@ export class FileTree {
     this.selectedEl = el;
   }
 
+  selectPath(path: string) {
+    this.currentPath = pathKey(path);
+    if (this.selectedEl?.dataset.path === this.currentPath) return;
+    this.selectedEl?.classList.remove("selected");
+    this.selectedEl = null;
+    for (const row of this.container.querySelectorAll<HTMLElement>(".node")) {
+      if (row.dataset.path === this.currentPath) { this.select(row); break; }
+    }
+  }
+
   private async toggle(node: TreeNode, twisty: HTMLElement) {
     if (node.expanded) {
       node.expanded = false;
@@ -107,6 +128,7 @@ export class FileTree {
     node.el.after(childrenEl);
     node.childrenEl = childrenEl;
     const entries = await api.listDir(node.entry.path);
+    if (!childrenEl.isConnected || node.childrenEl !== childrenEl) return;
     for (const e of entries) this.renderNode(e, childrenEl, node.depth + 1);
     node.loaded = true;
   }
@@ -119,14 +141,13 @@ export class FileTree {
     input.focus();
     input.select();
     const finish = async (commit: boolean) => {
+      input.onblur = null;
       const newName = input.value.trim();
-      const restore = document.createElement("span");
-      restore.className = "label";
-      restore.textContent = node.entry.name;
-      input.replaceWith(restore);
+      input.replaceWith(label);
       if (commit && newName && newName !== node.entry.name) {
         try {
-          await api.renamePath(node.entry.path, newName);
+          const next = await api.renamePath(node.entry.path, newName);
+          this.onRename(node.entry.path, next);
           await this.refreshAll();
         } catch (e) { await alertDialog(String(e)); }
       }
@@ -166,12 +187,20 @@ export class FileTree {
       { label: "Rename…", action: async () => {
         const name = await promptText("Rename to:", node.entry.name);
         if (!name || name === node.entry.name) return;
-        try { await api.renamePath(node.entry.path, name); await this.refreshAll(); }
+        try {
+          const next = await api.renamePath(node.entry.path, name);
+          this.onRename(node.entry.path, next);
+          await this.refreshAll();
+        }
         catch (e) { await alertDialog(String(e)); }
       }},
       { label: "Move to Trash", action: async () => {
+        if (!this.canTrash(node.entry.path)) {
+          await alertDialog("Save or close your edited files before moving this item to Trash.");
+          return;
+        }
         if (!(await confirmDialog(`Move "${node.entry.name}" to Trash?`, "Move to Trash"))) return;
-        try { await api.trashPath(node.entry.path); await this.refreshAll(); }
+        try { await api.trashPath(node.entry.path); this.onTrash(node.entry.path); await this.refreshAll(); }
         catch (e) { await alertDialog(String(e)); }
       }},
       { label: "Reveal in File Manager", action: () => api.revealInExplorer(node.entry.path) },
