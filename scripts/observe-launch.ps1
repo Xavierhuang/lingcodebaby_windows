@@ -6,9 +6,42 @@ if ($env:TEST_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') 
     throw 'Disposable Windows runner required'
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+function Invoke-FileButton($button, $dialog) {
+    $action = $null
+    if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$action)) {
+        $action.Invoke()
+        return
+    }
+    # On the hosted desktop UI Automation exposes Win32 buttons as panes.
+    # Only click a real enabled button in this exact verified Open File dialog.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class OpenFileDialogTest {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hwnd, StringBuilder name, int count);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    public static void Click(IntPtr parent, IntPtr hwnd) {
+        var name = new StringBuilder(128);
+        if (!IsChild(parent, hwnd) || !IsWindowEnabled(hwnd) ||
+            GetClassName(hwnd, name, name.Capacity) == 0 ||
+            !String.Equals(name.ToString(), "Button", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Expected an enabled native button in the Open File dialog");
+        const uint BM_CLICK = 0x00F5;
+        if (!PostMessage(hwnd, BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+            throw new InvalidOperationException("Unable to click Open File button");
+    }
+}
+'@
+    [OpenFileDialogTest]::Click([IntPtr]$dialog.Current.NativeWindowHandle, [IntPtr]$button.Current.NativeWindowHandle)
+}
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $top = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
 foreach ($w in $top) {
+    if (!$w.Current.ProcessId) { continue }
     $title = $w.Current.Name
     $name = (Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName
     if ($title -match 'Warning|SmartScreen|Smart App|Security|LingCode|Setup|Windows protected|Open File|Defender|App Control|File Download|Windows cannot|Publisher|User Account Control' -or $name -match 'SmartScreen|LingCodeBaby|consent|SecurityHealth|powershell|pwsh') {
@@ -30,7 +63,8 @@ foreach ($w in $top) {
                     $labels += ([string]$info.Name).Trim()
                     if ($info.Name -in @('Run','Cancel')) {
                         Write-Output "DIAG $($info.Name) $($info.ControlType.ProgrammaticName) enabled=$($info.IsEnabled)"
-                        if ($info.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $info.IsEnabled) {
+                        if ($info.ControlType.ProgrammaticName -in @('ControlType.Button','ControlType.Pane') -and
+                            $info.ProcessId -eq $OwnerId -and $info.IsEnabled) {
                             if ($info.Name -ceq 'Run') { $button += $child }
                             if ($info.Name -ceq 'Cancel') { $cancel += $child }
                         }
@@ -52,12 +86,11 @@ foreach ($w in $top) {
                 Write-Output "DIAG Open File checks $(ConvertTo-Json $checks -Compress)"
                 if ($checks.Values -notcontains $false) {
                     Write-Output 'WINDOW Confirming Run for the verified lingcode installer'
-                    $action = $button[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-                    $action.Invoke()
+                    Invoke-FileButton $button[0] $w
                     return
                 }
                 if ($checks.owner -and $checks.file -and $cancel.Count -eq 1) {
-                    $cancel[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Invoke-FileButton $cancel[0] $w
                     throw 'Cancelled the test because the verified download confirmation checks did not pass'
                 }
             }
