@@ -117,7 +117,8 @@ function Invoke-Setup([string]$Path,[string]$Arguments) {
         Start-Process -FilePath $filePath -ArgumentList $params -PassThru -ErrorAction Stop
     }
     if ($Source -eq 'Browser' -and $Path -eq $setup -and !(Wait-Job $job -Timeout 8)) {
-        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1 -OwnerId $PID -Installer $setup -ExpectedHash $hashes[$Arch]
+        $pinnedHash = $hashes[$Arch]
+        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1 -OwnerId $PID -Installer $setup -ExpectedHash $pinnedHash
         if ($LASTEXITCODE -ne 0) { throw 'Failed while checking the publisher in the Open File dialog' }
     }
     if (!(Wait-Job $job -Timeout 18)) {
