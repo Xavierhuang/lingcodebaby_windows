@@ -81,6 +81,34 @@ if ($mode -eq 'NO_ACTIVE_SAC_TEST_POLICY' -and (Get-Command CiTool.exe -ErrorAct
 }
 Write-Host "POLICY BEFORE INSTALL $mode"
 $logEnabled = (Get-WinEvent -ListLog $log -ErrorAction Stop).IsEnabled
+if (!$logEnabled) { throw 'Code Integrity event log is disabled' }
+if ($mode -eq 'AUDIT_NO_ISG') {
+    # Prove the audit policy really logs an unsigned file on this VM.
+    $control = Join-Path $env:RUNNER_TEMP 'UnsignedAuditControl.exe'
+    $src = Join-Path $env:RUNNER_TEMP 'UnsignedAuditControl.cs'
+    Set-Content $src -Encoding ascii -Value 'class UnsignedAuditControl { public static int Main() { return 0; } }'
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $csc /nologo /target:exe "/out:$control" $src
+    if ($LASTEXITCODE -ne 0 -or (Get-AuthenticodeSignature $control).Status -ne 'NotSigned') {
+        throw 'Failed to construct unsigned control'
+    }
+    $beforeControl = Get-Date
+    & $control
+    $observed = $false
+    for ($i=0; $i -lt 12 -and !$observed; $i++) {
+        Start-Sleep -Seconds 1
+        $controlEvents = @(Get-WinEvent -FilterHashtable @{LogName=$log;StartTime=$beforeControl;Id=3076} -ErrorAction SilentlyContinue)
+        foreach ($e in $controlEvents) {
+            $xml = $e.ToXml()
+            if ($xml -match 'UnsignedAuditControl\.exe') {
+                Write-Host "AUDIT control 3076 $($e.Message -replace '\s+',' ')"
+                if ($xml -match '5283AC0F-FFF1-49AE-ADA1-8A933130CAD6|VerifiedAndReputableDesktopEvaluationAuditNoISG') { $observed = $true }
+            }
+        }
+    }
+    if (!$observed) { throw 'Did not see a Smart App Control 3076 event for the unsigned control' }
+    Write-Host 'AUDIT confirmed a would-block event for unsigned control'
+}
 $start = Get-Date
 function Invoke-Setup([string]$Path,[string]$Arguments) {
     Write-Host "STAGE requesting launch of $([IO.Path]::GetFileName($Path))"
