@@ -116,6 +116,10 @@ function Invoke-Setup([string]$Path,[string]$Arguments) {
         param($filePath,$params)
         Start-Process -FilePath $filePath -ArgumentList $params -PassThru -ErrorAction Stop
     }
+    if ($Source -eq 'Browser' -and $Path -eq $setup -and !(Wait-Job $job -Timeout 8)) {
+        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1 -OwnerId $PID -Installer $setup -ExpectedHash $hashes[$Arch]
+        if ($LASTEXITCODE -ne 0) { throw 'Failed while checking the publisher in the Open File dialog' }
+    }
     if (!(Wait-Job $job -Timeout 18)) {
         Write-Host "DIAG installer request pending"
         Get-Process | Where-Object {$_.MainWindowHandle -ne 0 -or $_.ProcessName -match 'smartscreen|lingcodebaby|consent'} | ForEach-Object {
@@ -174,7 +178,7 @@ try {
     }
 }
 if ($mode -ne $after -or $mode -eq 'NO_ACTIVE_SAC_TEST_POLICY') {
-    Write-Warning 'Install test completed without a confirmed Smart App Control test policy'
+    throw 'Install test completed without a confirmed Smart App Control test policy'
 } else {
     Write-Host "RESULT $mode installation, launch and uninstallation passed"
 }
