@@ -24,17 +24,17 @@ jobs:
             source: PowerShell
           - os: windows-11-arm
             arch: arm64
-            source: Browser
+            source: InternetPrompt
           - os: windows-11-arm
             arch: x64
-            source: Browser
+            source: InternetPrompt
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download and test the public installer
+      - name: Test the public installer (${{ matrix.source }})
         timeout-minutes: 5
         shell: pwsh
         env:

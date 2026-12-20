@@ -1,6 +1,6 @@
 # Exercise only the official public 1.7.1 builds on disposable GitHub VMs.
 param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string] $Arch,
-    [Parameter(Mandatory)][ValidateSet('PowerShell','Browser')][string] $Source)
+    [Parameter(Mandatory)][ValidateSet('PowerShell','InternetPrompt')][string] $Source)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:TEST_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -46,7 +46,7 @@ function Test-Policy {
 Invoke-WebRequest $url -OutFile $setup
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $hashes[$Arch]) { throw 'Download hash mismatch' }
 # Preserve an internet-zone marker on the installer, as a browser would.
-if ($Source -eq 'Browser') {
+if ($Source -eq 'InternetPrompt') {
     Set-Content -LiteralPath $setup -Stream Zone.Identifier -Encoding ascii -Value @('[ZoneTransfer]','ZoneId=3',"HostUrl=$url")
 }
 $zone = Get-Content -LiteralPath $setup -Stream Zone.Identifier -ErrorAction SilentlyContinue | Where-Object {$_ -like 'ZoneId=*'}
@@ -112,31 +112,29 @@ if ($mode -eq 'AUDIT_NO_ISG') {
 $start = Get-Date
 function Invoke-Setup([string]$Path,[string]$Arguments) {
     Write-Host "STAGE requesting launch of $([IO.Path]::GetFileName($Path))"
-    $job = Start-ThreadJob -ArgumentList $Path,$Arguments -ScriptBlock {
-        param($filePath,$params)
-        Start-Process -FilePath $filePath -ArgumentList $params -PassThru -ErrorAction Stop
-    }
-    if ($Source -eq 'Browser' -and $Path -eq $setup -and !(Wait-Job $job -Timeout 8)) {
-        $pinnedHash = $hashes[$Arch]
-        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1 -OwnerId $PID -Installer $setup -ExpectedHash $pinnedHash
-        if ($LASTEXITCODE -ne 0) { throw 'Failed while checking the publisher in the Open File dialog' }
-    }
-    if (!(Wait-Job $job -Timeout 18)) {
-        Write-Host "DIAG installer request pending"
-        Get-Process | Where-Object {$_.MainWindowHandle -ne 0 -or $_.ProcessName -match 'smartscreen|lingcodebaby|consent'} | ForEach-Object {
-            Write-Host "DIAG process $($_.ProcessName) title $($_.MainWindowTitle)"
-        }
-        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1
-        throw "Launch is waiting on the Windows desktop"
-    }
-    $proc = Receive-Job $job -ErrorAction Stop
+    $proc = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru -ErrorAction Stop
     Write-Host "STAGE process started $($proc.Id)"
     if (!$proc.WaitForExit(95000)) { throw "Timeout running $Path" }
     Write-Host "PROCESS $([IO.Path]::GetFileName($Path)) exit $($proc.ExitCode)"
     if ($proc.ExitCode -ne 0) { throw "Failed to run $Path" }
 }
 
-try {
+function Test-InternetPrompt {
+    if ($zone -ne 'ZoneId=3') { throw 'Expected an Internet-zone download' }
+    Write-Host 'SCENARIO Inspect the publisher and Run option only. Installation is tested in separate jobs.'
+    # Keep the prompt in a dedicated launcher so this job can stop at the confirmation.
+    $env:CHECK_INSTALLER = $setup
+    $launcher = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
+        '-NoProfile', '-Command', 'Start-Process -FilePath $env:CHECK_INSTALLER -Wait'
+    ) -PassThru
+    try {
+        powershell.exe -NoProfile -File ./scripts/observe-launch.ps1 -OwnerId $launcher.Id -Installer $setup
+        if ($LASTEXITCODE -ne 0) { throw 'Windows publisher confirmation check failed' }
+    } finally {
+        if (!$launcher.HasExited) { $launcher.Kill(); $launcher.WaitForExit() }
+    }
+}
+function Test-Install {
     Invoke-Setup $setup "/S /D=$dir"
     Assert-Publisher $app
     Assert-Publisher $uninstall
@@ -162,6 +160,10 @@ try {
     for ($i=0; $i -lt 30 -and (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }
     if (Test-Path $app) { throw 'Application remains installed after uninstall' }
     Write-Host 'UNINSTALLED'
+}
+
+try {
+    if ($Source -eq 'InternetPrompt') { Test-InternetPrompt } else { Test-Install }
 } finally {
     Start-Sleep -Seconds 4
     $after = Test-Policy
@@ -180,6 +182,8 @@ try {
 }
 if ($mode -ne $after -or $mode -eq 'NO_ACTIVE_SAC_TEST_POLICY') {
     throw 'Install test completed without a confirmed Smart App Control test policy'
+} elseif ($Source -eq 'InternetPrompt') {
+    Write-Host "RESULT $mode Internet-zone publisher confirmation passed. Stopped before Run."
 } else {
     Write-Host "RESULT $mode installation, launch and uninstallation passed"
 }
