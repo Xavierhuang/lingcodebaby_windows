@@ -88,10 +88,13 @@
   <div class="callout">Each picker choice has its own route: the Custom row uses your endpoint, the DeepSeek rows use DeepSeek, LingModel uses your LingCode account, and the Claude rows use your personal key or Claude subscription. Switch between them with the composer's model picker or <strong>View → Claude Model</strong>. Fable 5.1 needs Claude Code 2.1.251 or newer and Opus 5.5 needs 2.1.280 or newer on your machine; run <code>claude update</code> if the app says the CLI is too old.</div>
 
   <h2>Working on a project</h2>
-  <p>The window is laid out like the Mac app's Simple mode: your chats on the left, the conversation in the middle, and a panel on the right with <strong>Preview</strong>, <strong>Files</strong> and <strong>Review</strong> tabs. The top bar shows the project, <strong>Run app</strong> (reloads the preview of your <code>index.html</code>), <strong>Publish</strong> and Settings.</p>
+  <p>The window is laid out like the Mac app's Simple mode: your chats on the left, the conversation in the middle, and a panel on the right with <strong>Preview</strong>, <strong>Files</strong> and <strong>Review</strong> tabs. The top bar shows the project, <strong>Run app</strong> (starts the project or reloads its preview), <strong>Publish</strong> and Settings.</p>
   <ul>
     <li><strong>Open a folder:</strong> <code>Ctrl+Shift+O</code> (macOS: <code>⌘⇧O</code>), or the project row above the chat list.</li>
     <li><strong>New chat:</strong> the button at the top of the chat list, or <code>Ctrl+Shift+K</code>. Chats are saved per folder.</li>
+    <li>Choose <strong>View → Show Web Preview</strong> or press <code>Ctrl+Shift+P</code>. Click a local link in a reply or enter a running server’s address such as <code>localhost:5173</code>. Use the dropdown to revisit recent local addresses.</li>
+    <li>Choose <strong>Split</strong> for the editor and preview together. Drag the divider or use the arrow keys while it is focused. Double-click it to restore its width. Switch back with <strong>Back to chat</strong>.</li>
+    <li>Use <strong>Reload preview</strong> if your server does not reload changes automatically. The home button returns to the project. The arrow in the upper right opens the server address in your browser.</li>
     <li>In <strong>Files</strong>, choose <strong>Full editor</strong> or press <code>Ctrl+Shift+E</code> for more room. Choose <strong>Back to chat</strong> to return.</li>
     <li>Press <code>Ctrl+P</code> and type a filename or path. Use the arrow keys and Enter to open a result. Click a filename in <strong>Review</strong> to open it directly.</li>
     <li>Switch files with <code>Ctrl+Tab</code> or <code>Ctrl+Shift+Tab</code>. Close the active tab with <code>Ctrl+W</code>. A dot marks unsaved changes.</li>
@@ -101,9 +104,15 @@
     <li><strong>New window:</strong> <code>Ctrl+N</code>.</li>
   </ul>
 
-  <h2>Chat with Claude</h2>
-  <p>The conversation drives the <code>claude</code> CLI as a subprocess. Each finished turn folds its commands and edits behind one line such as <em>Edited 2 files · Ran 1 command</em>; click it, or turn on <em>Show all steps</em> under the composer, to see them. The Review tab lists every file the agent changed in this chat with its diff. Stop a turn with the Stop button or <code>Ctrl+.</code>.</p>
-  <p>When Claude needs a decision it can ask a multiple-choice question — the app renders each option as a clickable chip.</p>
+  <h2>Chat and attachments</h2>
+  <p>Choose a model under the composer. Click <strong>Copy code</strong> to copy a snippet with its original indentation. Expand the summary of commands and edits or turn on <strong>Show all steps</strong> to see the details. Stop a turn with the Stop button or <code>Ctrl+.</code>.</p>
+  <p>On Windows, click the microphone, confirm <strong>Start dictation</strong>, speak a phrase and pause. Windows may send speech to Microsoft for recognition. Edit the draft before sending. Press <code>Esc</code> to cancel while listening. If unavailable, try <code>Win+H</code> in the composer.</p>
+  <p>Choose <strong>Attach</strong>, paste a screenshot or drop files into the composer. Each file can be up to 15 MiB. LingCodeBaby extracts selectable PDF text (up to 250 pages) and Word (.docx) body text locally. For scans, attach a screenshot instead. Click × to remove a queued file.</p>
+  <p>Sending lets your selected agent read these files. Copies or extracted text remain under <code>.lingcode/attachments</code> in the project. Publish excludes the <code>.lingcode</code> folder.</p>
+
+  <h2>Review the agent’s edits</h2>
+  <p>Changes are already on disk. Open <strong>Review</strong> before sending another prompt or switching chats. Click a filename to open it. <strong>Keep</strong> accepts the current file. <strong>Undo</strong> restores the whole file to its state before the agent’s turn after you confirm. Check the diff for any edits from other programs during the turn.</p>
+  <p>Unsaved drafts and newer disk edits block Undo. Actions are available for eligible existing text files in the latest turn. New files, deleted files and older edits can appear as read-only history.</p>
 
   <h2>Quinny (specification language)</h2>
   <p>Quinny is bundled with LingCodeBaby — no install. It lets the agent write acceptance criteria for correctness-critical logic (pricing, cart math, state machines, validation), then verify the code against them. Not useful for UI/layout tasks.</p>

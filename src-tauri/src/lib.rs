@@ -5,12 +5,15 @@ mod codex;
 mod deepseek_key;
 mod openai_key;
 mod deploy;
+mod document;
 mod endpoint;
 mod fsops;
 mod history;
 mod prefs;
 mod quinny;
 mod remote;
+mod review;
+mod voice;
 mod runapp;
 
 use std::collections::HashMap;
@@ -192,6 +195,8 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
         "View",
         true,
         &[
+            &MenuItem::with_id(app, "web_preview", "Show Web Preview", true, Some("CmdOrCtrl+Shift+P"))?,
+            &PredefinedMenuItem::separator(app)?,
             &thinking,
             &stop,
             &PredefinedMenuItem::separator(app)?,
@@ -300,6 +305,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(chat::ChatState::default())
+        .manage(review::Reviews::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<review::Reviews>().clear(window.label());
+                voice::cancel(window.label());
+            }
+        })
         .setup(|app| {
             endpoint::migrate_to_row();
             let prefs = prefs::get_prefs();
@@ -343,6 +355,7 @@ pub fn run() {
                     let label = format!("win-{n}");
                     let _ = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
                         .title("LingCodeBaby")
+                        .disable_drag_drop_handler()
                         .inner_size(1040.0, 680.0)
                         .center()
                         .build();
@@ -368,6 +381,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            voice::voice_input,
+            voice::voice_cancel,
+            review::review_begin,
+            review::review_finish,
+            review::review_resolve,
             fsops::list_dir,
             fsops::project_files,
             fsops::read_text_file,

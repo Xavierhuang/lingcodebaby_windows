@@ -322,7 +322,8 @@ fn build_bundle(folder: &str) -> Result<Vec<u8>, String> {
     let root = Path::new(folder);
     for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
-        !SKIP.contains(&name.as_ref())
+        // Chat transcripts and extracted attachments are private workspace data.
+        !name.eq_ignore_ascii_case(".lingcode") && !SKIP.contains(&name.as_ref())
     }) {
         let entry = entry.map_err(|e| e.to_string())?;
         if !entry.file_type().is_file() {
@@ -581,5 +582,35 @@ pub fn run_cli() -> Option<i32> {
             eprintln!("Deploy failed: {e}");
             Some(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn publish_keeps_chat_and_attachment_data_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for path in [
+            "index.html",
+            "assets/app.js",
+            ".lingcode/attachments/pasted-a.txt",
+            ".lingcode/chats/chat.json",
+            "example/.LingCode/chat-baby.json",
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "test").unwrap();
+        }
+        let bundle = super::build_bundle(root.to_str().unwrap()).unwrap();
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bundle[..]));
+        let mut files: Vec<_> = archive.entries().unwrap()
+            .map(|entry| entry.unwrap().path().unwrap().into_owned())
+            .filter_map(|path| path.strip_prefix("dist/server/public").ok().map(PathBuf::from))
+            .collect();
+        files.sort();
+        assert_eq!(files, [PathBuf::from("assets/app.js"), PathBuf::from("index.html")]);
     }
 }

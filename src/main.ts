@@ -160,13 +160,13 @@ chat.getModel = () => currentModel;
 chat.onFilesModified = async () => {
   await Promise.all([tree.refreshAll(), editor.refresh()]);
   panel.setReview(chat.editedFiles());
-  panel.reloadPreview();
+  panel.preview.projectEdited();
 };
 // The agent wrote a file — show it in the Files tab's editor, like the Mac
 // ClaudeChatDelegate claudeChat:didWriteFileAtPath: hook does.
 chat.onFileWritten = async (path) => {
   if (!path) return;
-  if (editor.editing) await editor.refresh();
+  if (editor.editing || (panel.preview.isLocal && !panel.showingFiles)) await editor.refresh();
   else await openFile(projectFile(path), false);
 };
 chat.onAskUser = async () => {
@@ -177,11 +177,17 @@ chat.onAskUser = async () => {
 };
 chat.onRunApp = () => runApp();
 panel.onRunApp = () => runApp();
+chat.onLocalServer = url => panel.preview.suggest(url);
+chat.onPreviewLink = url => {
+  panel.showPreview();
+  panel.preview.open(url);
+};
 chat.onPublish = () => runDeploy(folder);
 chat.onOpenFolder = () => doOpenFolder();
 chat.onChatSaved = () => refreshConversations();
 chat.onBusyChange = (busy) => {
   conversations.setRunning(busy ? chat.currentChatId() : null);
+  if (busy) panel.setReview(chat.editedFiles().map(({file, diff}) => ({file, diff})));
   runBtn.disabled = busy;
   runBtn.title = busy ? "Wait for the current reply to finish — the app is being changed right now." : "Run your app";
 };
@@ -196,6 +202,25 @@ tree.onRename = (from, to) => editor.rename(from, to);
 tree.canTrash = path => editor.canTrash(path);
 tree.onTrash = path => editor.trashed(path);
 panel.onReviewFile = path => void openFile(projectFile(path), true);
+panel.onReviewAction = async (id, file, undo) => {
+  if (!chat.hasChange(id) || chat.isBusy()) return;
+  if (undo && !await confirmDialog("Restore " + file + " to its state before the last agent turn?", "Undo changes")) return;
+  if (!chat.hasChange(id) || chat.isBusy()) return;
+  if (undo && !editor.canTrash(projectFile(file))) {
+    await alertDialog("Save or discard your open draft before undoing this edit.");
+    return;
+  }
+  try {
+    await api.reviewResolve(id, undo);
+    if (!chat.hasChange(id)) return;
+    chat.resolveChange(id, undo);
+    panel.setReview(chat.editedFiles());
+    if (undo) {
+      await editor.refresh();
+      panel.preview.projectEdited();
+    }
+  } catch (e) { await alertDialog(String(e)); }
+};
 panel.onQuickOpen = () => {
   if (!folder) { void doOpenFile(); return; }
   const project = folder;
@@ -205,7 +230,10 @@ panel.onQuickOpen = () => {
 };
 editor.onSelection = path => tree.selectPath(path);
 editor.onDirtyChange = updateTitle;
-editor.onSaved = () => panel.reloadPreview();
+editor.onSaved = path => {
+  chat.editorSaved(path);
+  panel.preview.projectEdited();
+};
 getCurrentWindow().onCloseRequested(async event => {
   document.querySelector<HTMLDialogElement>(".quick-open")?.close();
   if (!await editor.canClose()) event.preventDefault();
@@ -296,33 +324,37 @@ void (async () => {
 
 async function runApp() {
   if (!folder) { doOpenFolder(); return; }
-  panel.setCollapsed(false);
-  panel.select("preview");
+  panel.showPreview();
+  if (panel.preview.isLocal) { panel.preview.reload(); return; }
+  const project = folder;
   // Look again: the agent may just have built the app or written .lingcode/run.json.
   await refreshRunTarget();
-  if (!runTarget || runTarget.kind === "web") { panel.reloadPreview(); return; }
+  if (folder !== project || !runTarget || runTarget.kind === "web" || panel.preview.isLocal) return;
   const label = runTarget.label;
-  panel.setNativeRun(nativeRunText(label, null, true));
+  panel.preview.setNativeRun(nativeRunText(label, null, true));
   try {
     await api.runStart(folder);
     window.setTimeout(() => { void refreshRunStatus(); }, 2500);
   } catch (e) {
-    panel.setNativeRun(nativeRunText(label, false), `Couldn't start ${label}: ${String(e)}`);
+    if (folder === project) panel.preview.setNativeRun(nativeRunText(label, false), `Couldn't start ${label}: ${String(e)}`);
   }
 }
 
 /** Point the Preview at the folder's web page, or at its app's running state. */
 async function refreshRunTarget() {
   if (!folder) return;
-  try { runTarget = await api.runTarget(folder); } catch { runTarget = null; }
+  const project = folder;
+  const target = await api.runTarget(project).catch(() => null);
+  if (folder !== project) return;
+  runTarget = target;
   kindPill.textContent = badgeForTarget(runTarget);
   if (runTarget?.kind === "web" && runTarget.path) {
-    panel.setPreview(runTarget.path);
+    panel.preview.setPreview(runTarget.path);
   } else if (runTarget) {
-    panel.setNativeRun(nativeRunText(runTarget.label, null));
+    panel.preview.setNativeRun(nativeRunText(runTarget.label, null));
     void refreshRunStatus();
   } else {
-    panel.setPreview(null);
+    panel.preview.setPreview(null);
   }
   window.clearInterval(runPoll);
   // Only a Windows program can be checked by name; poll it so the Preview
@@ -334,9 +366,10 @@ async function refreshRunTarget() {
 
 async function refreshRunStatus() {
   if (!folder || !runTarget || runTarget.kind === "web") return;
+  const target = runTarget;
   let running: boolean | null = null;
   try { running = (await api.runStatus(folder)).running; } catch { running = null; }
-  panel.setNativeRun(nativeRunText(runTarget.label, running));
+  if (target === runTarget) panel.preview.setNativeRun(nativeRunText(target.label, running));
 }
 
 // ---- chats -----------------------------------------------------------------
@@ -349,6 +382,7 @@ async function refreshConversations() {
 async function newChat() {
   if (!store) { doOpenFolder(); return; }
   chat.openChat(store.create());
+  panel.setReview([]);
   await refreshConversations();
 }
 
@@ -400,20 +434,28 @@ async function loadFolder(picked: string) {
   const path = projectRootFor(picked);
   if (!await editor.canClose()) return;
   folder = path;
+  window.clearInterval(runPoll);
+  runTarget = null;
+  panel.preview.reset();
+  panel.setReview([]);
   store = new ChatStore(path);
   editor.reset();
-  await tree.setRoot(path);
-  conversations.setProject(baseName(path));
-  projectName.textContent = baseName(path);
-  projectName.classList.remove("none");
-  runBtn.hidden = false;
-  publishBtn.hidden = false;
-  kindPill.hidden = false;
-  panel.hasFolder = true;
-  await refreshRunTarget();
+  chat.setProjectLoading(true);
   chat.setStore(path, store);
-  updateTitle();
-  await openLatestOrNew();
+  try {
+    await tree.setRoot(path);
+    conversations.setProject(baseName(path));
+    projectName.textContent = baseName(path);
+    projectName.classList.remove("none");
+    runBtn.hidden = false;
+    publishBtn.hidden = false;
+    kindPill.hidden = false;
+    await refreshRunTarget();
+    updateTitle();
+    await openLatestOrNew();
+  } finally {
+    chat.setProjectLoading(false);
+  }
   // Wire the LingCode Cloud backend for signed-in users and say so once — the
   // feature is otherwise silent, and "connected" is easy to mistake for
   // "provisioned". Mirrors the Mac note in scaffoldCloudBackend:.
@@ -624,6 +666,7 @@ window.addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   if (key === "p" && !e.shiftKey) panel.onQuickOpen();
   else if (document.querySelector(".quick-open")) return;
+  else if (key === "p" && e.shiftKey) panel.showPreview();
   else if (key === "s") void editor.save();
   else if (key === "e" && e.shiftKey) panel.toggleEditor();
   else if (panel.showingFiles && key === "w" && !e.shiftKey) void editor.close();
@@ -637,11 +680,12 @@ window.addEventListener("keydown", (e) => {
 listen<string>("menu", async (ev) => {
   const id = ev.payload;
   if (document.querySelector(".modal-overlay, .quick-open") &&
-      ["quick_open", "open_file", "open_folder", "save", "find", "find_next", "find_prev"].includes(id)) return;
+      ["quick_open", "web_preview", "open_file", "open_folder", "save", "find", "find_next", "find_prev"].includes(id)) return;
   if (id.startsWith("model:")) { setModel(id.slice("model:".length)); return; }
   if (id.startsWith("appearance:")) { setAppearance(id.slice("appearance:".length) as Appearance); return; }
   switch (id) {
     case "quick_open": panel.onQuickOpen(); break;
+    case "web_preview": panel.showPreview(); break;
     case "remote_settings": void openSettings(); break;
     case "invite_helper": void inviteHelper(); break;
     case "open_file": await doOpenFile(); break;

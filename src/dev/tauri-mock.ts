@@ -9,6 +9,9 @@ const files = new Map<string, string>([
   [`${FOLDER}/style.css`, "body { color: #333; }"],
   [`${FOLDER}/app.js`, "console.log('hi');"],
 ]);
+let baseline = new Map<string, string>();
+const pending = new Map<string, { before: string; after: string }>();
+let attachmentNumber = 0;
 const dirs = new Set<string>([FOLDER, `${FOLDER}/assets`]);
 let prefs = { model: "lingmodel", play_sounds: true, use_custom_endpoint: false, custom_endpoint_url: "", onboarding_complete: true, appearance: "system" };
 
@@ -50,6 +53,9 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
     case "create_dir": { const p = `${a.parent}/${a.name}`; if (dirs.has(p)) throw new Error("exists"); dirs.add(p); return p as T; }
     case "create_file": { const p = `${a.parent}/${a.name}`; files.set(p, ""); return p as T; }
     case "trash_path": files.delete(a.path); dirs.delete(a.path); return undefined as T;
+    case "run_target": return (files.has(a.folder + "/index.html")
+      ? { kind: "web", label: "index.html", badge: "Web app", path: a.folder + "/index.html", command: null }
+      : null) as T;
     case "deploy_has_index": return files.has(`${a.folder}/index.html`) as T;
     case "history_load": return ({ session: "legacy-sess", model: "lingmodel", messages: [
       { kind: "user", text: "Make the hero say hello", clean: true },
@@ -61,6 +67,37 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
     case "scaffold_agent_files": return null as T;
     case "anthropic_key_present": case "deepseek_key_present": return false as T;
     case "endpoint_get_config": return ({ enabled: false, url: "", key_present: false, model: "", label: "Custom · endpoint" }) as T;
+    case "review_begin":
+      baseline = new Map(files);
+      pending.clear();
+      return "turn" as T;
+    case "review_finish": {
+      const changes = [];
+      for (const path of a.files) {
+        const before = baseline.get(path), after = files.get(path);
+        if (before === undefined || after === undefined || before === after) continue;
+        pending.set(path, { before, after });
+        changes.push({ file: path.slice(FOLDER.length + 1), id: path, diff: "- " + before + "\n+ " + after });
+      }
+      return changes as T;
+    }
+    case "review_resolve": {
+      const change = pending.get(a.id);
+      if (!change || (a.undo && files.get(a.id) !== change.after)) throw new Error("The file changed after this edit.");
+      if (a.undo) files.set(a.id, change.before);
+      pending.delete(a.id);
+      return undefined as T;
+    }
+    case "voice_input":
+      await new Promise(resolve => setTimeout(resolve, 550));
+      return "Show me the changes" as T;
+    case "voice_cancel": return undefined as T;
+    case "attach_save": {
+      const path = FOLDER + "/.lingcode/attachments/queued-" + (++attachmentNumber) + "." + a.ext;
+      files.set(path, atob(a.dataBase64));
+      return path as T;
+    }
+    case "attach_remove": files.delete(a.path); return undefined as T;
     case "claude_abort": return undefined as T;
     case "codex_models": return ([
       { slug: "gpt-6-astra", name: "GPT-6-Astra", description: "Frontier intelligence for the most demanding work.", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], default_effort: "low" },
@@ -95,7 +132,9 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
       say({ kind: "edit", name: "Edit", input: { file_path: `${FOLDER}/index.html`, old_string: "<p>Hello from the preview.</p>", new_string: "<p>Hello, world.</p>" } }, 700);
       // ?mocklong=N: an N-paragraph reply, long enough to scroll while it streams.
       const longN = Number(new URLSearchParams(location.search).get("mocklong") || 0);
-      const answer = Array.from({ length: Math.max(1, longN) }, (_, i) =>
+      const preview = new URLSearchParams(location.search).get("mockpreview");
+      const sample = new URLSearchParams(location.search).has("mockcode");
+      const answer = sample ? "I updated the **greeting** in `index.html`. The preview now shows the new text.\n\n```javascript\nconst message = \"Hello, world.\";\ndocument.querySelector(\"p\").textContent = message;\n```\n\nOpen Review to compare the two versions." : preview ? "Your app is running at " + preview + "." : Array.from({ length: Math.max(1, longN) }, (_, i) =>
         (longN ? `Paragraph ${i + 1}. ` : "") + "I changed the paragraph to say Hello, world. The preview reloads on its own, so you should see it right away.").join("\n\n");
       const words = answer.split(/(?<= )/);
       words.forEach((w, i) => say({ kind: "delta", text: w }, 900 + i * 60));

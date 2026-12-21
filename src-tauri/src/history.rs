@@ -12,7 +12,6 @@
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const TRANSCRIPT_FILE: &str = "chat-baby.json";
 const LEGACY_SHARED_FILE: &str = "chat.json";
@@ -39,13 +38,6 @@ pub fn ensure_lingcode_dir(root: &str) -> PathBuf {
 
 fn transcript_path(root: &str) -> PathBuf {
     ensure_lingcode_dir(root).join(TRANSCRIPT_FILE)
-}
-
-fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// Load this folder's saved conversation. Returns the stored document
@@ -132,28 +124,41 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Save a pasted/dropped image under `<project>/.lingcode/attachments/` and
-/// return its absolute path. The path (not the bytes) is handed to the agent,
-/// which views it with its Read tool — same contract as the Mac app.
+/// Convert Word documents locally and pass only a text path to the agent.
 #[tauri::command]
-pub fn attach_save(folder: String, data_base64: String, ext: String) -> Result<String, String> {
-    let bytes = base64_decode(&data_base64).ok_or("Attachment data was not valid base64.")?;
+pub async fn attach_save(
+    folder: String,
+    data_base64: String,
+    ext: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_attachment(&folder, &data_base64, &ext))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn save_attachment(folder: &str, data: &str, ext: &str) -> Result<String, String> {
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    if ext.is_empty() || ext.len() > 16 || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("Invalid attachment extension.".into());
+    }
+    if data.len() > 20 * 1024 * 1024 {
+        return Err("Attachments must be 15 MiB or smaller.".into());
+    }
+    let bytes = base64_decode(data).ok_or("Attachment data was not valid base64.")?;
     if bytes.is_empty() {
         return Err("Attachment was empty.".into());
     }
-    let dir = ensure_lingcode_dir(&folder).join("attachments");
+    let (bytes, ext) = if ext == "docx" {
+        (
+            crate::document::word_text(&bytes)?.into_bytes(),
+            "txt".to_string(),
+        )
+    } else {
+        (bytes, ext)
+    };
+    let dir = ensure_lingcode_dir(folder).join("attachments");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-
-    // Disambiguate repeated pastes within the same second.
-    let ext = ext.trim_start_matches('.');
-    let ext = if ext.is_empty() { "png" } else { ext };
-    let stamp = unix_secs();
-    let mut path = dir.join(format!("pasted-{stamp}.{ext}"));
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("pasted-{stamp}-{n}.{ext}"));
-        n += 1;
-    }
+    let path = dir.join(format!("pasted-{}.{}", uuid::Uuid::new_v4(), ext));
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().replace('\\', "/"))
 }
@@ -166,5 +171,38 @@ pub fn attach_remove(path: String) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn word_attachment_saves_only_the_extracted_text() {
+        // Deflated word/document.xml with one paragraph, "Review &amp; approve".
+        let data = "UEsDBBQAAAAIADGKlF1Gpm1jQgAAAF8AAAARAAAAd29yZC9kb2N1bWVudC54bWyzKbdKyU8uzU3NK7GzKbdKyk+pBNEFIKIIRJTYBaWWZaaWK6gl5hZYKyQWFBTll6Xa6INkQGQRmCwAkxDd+khGAgBQSwECFAMUAAAACAAxipRdRqZtY0IAAABfAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwUGAAAAAAEAAQA/AAAAcQAAAAAA";
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().to_str().unwrap();
+        let saved = save_attachment(root, data, ".DOCX").unwrap();
+        assert!(saved.ends_with(".txt"));
+        assert_eq!(
+            std::fs::read_to_string(&saved).unwrap(),
+            "Review & approve\n"
+        );
+        let attachments = workspace.path().join(".lingcode/attachments");
+        assert_eq!(attachments.read_dir().unwrap().count(), 1);
+        attach_remove(saved).unwrap();
+        assert_eq!(attachments.read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn rejected_inputs_leave_no_attachment_files() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().to_str().unwrap();
+        assert!(save_attachment(root, "ZXJyb3I=", "docx").is_err());
+        assert!(save_attachment(root, "ZXJyb3I=", "../txt").is_err());
+        assert!(save_attachment(root, "", "png").is_err());
+        assert!(!workspace.path().join(".lingcode/attachments").exists());
     }
 }
