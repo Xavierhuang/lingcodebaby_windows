@@ -1,11 +1,13 @@
-import { claudeSend, ChatEvent, api, isCodexModel } from "./api";
+import { claudeSend, ChatEvent, api, isCodexModel, type ReviewChange } from "./api";
 import {
   ChatDoc, foldTurns, outcomeOptions, isTransientError, isMissingSession, silentExitMessage, recapPrompt,
   CONTINUE_PROMPT, RETRY_DELAYS_MS, remoteMessages,
 } from "./simple-logic";
 import { ChatStore, titleFor } from "./conversations";
 import { previewLinks } from "./preview-links";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { pathKey } from "./file-tabs";
+import { Dictation } from "./dictation";
+import { renderReply } from "./reply";
 import { alertDialog } from "./ui";
 
 /** Row kinds that survive a save/restore round-trip. Mirrors LCBBubbleKind,
@@ -108,6 +110,12 @@ export class ChatPanel {
   /** Images/documents saved under <project>/.lingcode/attachments, queued for
    *  the next send. The agent reads them by path with its Read tool. */
   private pendingAttachments: string[] = [];
+  private attachmentNames = new Map<string, string>();
+  private attaching = new Set<File>();
+  private dictation: Dictation;
+  private context = 0;
+  private currentReview: ReviewChange[] = [];
+  private manualWrites = new Set<string>();
   /** Prompts typed while a turn was in flight. Drained one at a time as the
    *  panel goes busy → idle. Mirrors ClaudeChat's pendingPromptQueue. */
   private pendingPrompts: Array<{ text: string; attachments: string[] }> = [];
@@ -123,7 +131,22 @@ export class ChatPanel {
         <div class="composer">
           <div class="attachments"></div>
           <textarea class="chat-input" placeholder="Plan, search, build anything" rows="1"></textarea>
-          <div class="composer-row"><span class="spacer"></span><button class="send-btn" title="Send">↑</button></div>
+          <div class="voice-status" role="status"></div>
+          <div class="composer-row">
+            <input type="file" multiple class="attachment-picker" hidden>
+            <button class="attach-button" aria-label="Attach files" title="Attach files, including PDF and Word">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M20 12 12 20a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8"/>
+              </svg>Attach
+            </button>
+            <span class="spacer"></span>
+            <button class="dictate" aria-label="Dictate a message" title="Dictate a message" aria-pressed="false" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>
+              </svg>
+            </button>
+            <button class="send-btn" title="Send">↑</button>
+          </div>
         </div>
         <div class="composer-actions">
           <select class="model-select" title="Model"></select>
@@ -138,6 +161,16 @@ export class ChatPanel {
     this.attachEl = root.querySelector(".attachments") as HTMLElement;
     this.input = root.querySelector(".chat-input") as HTMLTextAreaElement;
     this.sendBtn = root.querySelector(".send-btn") as HTMLButtonElement;
+    this.dictation = new Dictation(root, this.input);
+    const picker = root.querySelector<HTMLInputElement>(".attachment-picker")!;
+    root.querySelector<HTMLButtonElement>(".attach-button")!.onclick = () => {
+      if (!this.root) { this.onOpenFolder(); return; }
+      picker.click();
+    };
+    picker.onchange = () => {
+      for (const file of Array.from(picker.files ?? [])) void this.attachFile(file);
+      picker.value = "";
+    };
     this.modelSelect = root.querySelector(".model-select") as HTMLSelectElement;
     this.stepsToggle = root.querySelector(".steps") as HTMLInputElement;
     this.modelSelect.onchange = () => this.onModelChange(this.modelSelect.value);
@@ -159,10 +192,10 @@ export class ChatPanel {
     };
     this.sendBtn.addEventListener("animationend", () => this.sendBtn.classList.remove("bounce"));
     this.input.onkeydown = (e) => {
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.send(); }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(); }
       // Escape clears a pending attachment first (Mac escapeHandler), and only
       // falls through to the field's own handling when there's nothing queued.
-      if (e.key === "Escape" && this.pendingAttachments.length) {
+      if (e.key === "Escape" && (this.pendingAttachments.length || this.attaching.size)) {
         e.preventDefault();
         this.clearAttachments();
       }
@@ -176,7 +209,7 @@ export class ChatPanel {
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
-        if (item.kind === "file" && item.type.startsWith("image/")) {
+        if (item.kind === "file") {
           const file = item.getAsFile();
           if (file) { e.preventDefault(); this.attachFile(file); }
         }
@@ -221,20 +254,47 @@ export class ChatPanel {
 
   prefill(text: string) { this.input.value = text; this.input.focus(); this.input.setSelectionRange(text.length, text.length); }
 
-  /** Files the agent edited in this chat, newest first, for the Review tab. */
-  editedFiles(): Array<{ file: string; diff: string }> {
-    const out: Array<{ file: string; diff: string }> = [];
+  private reviewKey(file: string) {
+    return pathKey(/^(?:[a-z]:|[\\/])/i.test(file) ? file : this.root + "/" + file.replace(/^\.[\\/]/, ""));
+  }
+
+  editorSaved(path: string) {
+    if (this.busy) this.manualWrites.add(this.reviewKey(path));
+  }
+
+  hasChange(id: string) { return this.currentReview.some(item => item.id === id); }
+  resolveChange(id: string, undo: boolean) {
+    const change = this.currentReview.find(item => item.id === id);
+    if (change) {
+      this.currentReview = this.currentReview.filter(item => item !== change);
+      this.postNote((undo ? "Restored " : "Kept changes to ") + change.file);
+    }
+  }
+
+  /** Live actions only come from this turn's in-memory snapshot. A chat
+   *  loaded from disk may display prior diffs but can never authorize a write. */
+  editedFiles() {
+    const out: Array<{ file: string; diff: string; id?: string }> = [...this.currentReview];
+    const seen = new Set(out.map(item => this.reviewKey(item.file)));
     for (const e of [...this.entries].reverse()) {
       if (e.kind !== "edit") continue;
       const nl = e.text.indexOf("\n");
       const head = nl >= 0 ? e.text.slice(0, nl) : e.text;
       const file = head.replace(/^✏️\s*\S+\s*/, "").trim() || "(file)";
+      const key = this.reviewKey(file);
+      if (seen.has(key)) continue;
+      seen.add(key);
       out.push({ file, diff: nl >= 0 ? e.text.slice(nl + 1) : "" });
     }
     return out;
   }
 
   // ---- project root / persistence -----------------------------------------
+
+  setProjectLoading(loading: boolean) {
+    this.input.disabled = this.sendBtn.disabled = loading;
+    this.input.closest<HTMLElement>(".composer")!.inert = loading;
+  }
 
   /** Point the panel at a project folder's chat store, or none. */
   setStore(folder: string | null, store: ChatStore | null) {
@@ -243,9 +303,6 @@ export class ChatPanel {
     this.store = store;
     this.doc = null;
     this.session = null;
-    this.pendingAttachments = [];
-    this.pendingPrompts = [];
-    this.refreshAttachmentBar();
     this.clearOptions();
     this.resetTranscript();
     this.renderEmptyState();
@@ -311,6 +368,15 @@ export class ChatPanel {
   hasQuestion() { return !!this.pendingQuestion; }
 
   private resetTranscript() {
+    this.context++;
+    this.currentReview = [];
+    this.dictation.cancel();
+    void this.clearAttachments();
+    const abandoned = this.pendingPrompts.flatMap(prompt => prompt.attachments);
+    this.pendingPrompts = [];
+    for (const path of abandoned) void api.attachRemove(path).catch(() => {});
+    this.attachmentNames.clear();
+    this.refreshAttachmentBar();
     this.transcript.innerHTML = "";
     this.entries = [];
     this.endLive();
@@ -426,7 +492,7 @@ export class ChatPanel {
     if (kind === "edit") {
       el.appendChild(renderDiff(text));
     } else if (kind === "assistant" || kind === "status") {
-      el.appendChild(linkify(text, this.onPreviewLink, this.onLocalServer));
+      el.appendChild(renderReply(text, this.onPreviewLink, this.onLocalServer));
     } else if (kind === "tool") {
       for (const link of previewLinks(text)) if (link.local) this.onLocalServer(link.href);
       el.appendChild(document.createTextNode(text));
@@ -457,42 +523,63 @@ export class ChatPanel {
   /** Save a pasted/dropped file under <project>/.lingcode/attachments and queue
    *  it for the next send. Mirrors attachImagePNG: / attachDocumentAtURL:. */
   private async attachFile(file: File) {
+    if (this.input.disabled) return;
     if (!this.root) {
       this.postNote("Open a folder first, then paste or drop a file.");
       return;
     }
-    const name = file.name.toLowerCase();
-    if (!file.type.startsWith("image/") && (name.endsWith(".docx") || name.endsWith(".pdf"))) {
-      // The Mac app extracts text with textutil / PDFKit, neither of which
-      // exists on Windows. Say so rather than attaching an unreadable blob.
-      this.postNote(
-        `Can't extract text from ${file.name} on Windows yet — save it as .txt or .md and drop that instead.`,
-      );
+    if (!file.size || file.size > 15 * 1024 * 1024) {
+      this.postNote(file.size ? "Choose a file of 15 MiB or less." : "This file is empty.");
       return;
     }
+    const folder = this.root;
+    const pending = this.attaching;
+    pending.add(file);
+    this.refreshAttachmentBar();
     try {
-      const buf = await file.arrayBuffer();
-      const ext = name.includes(".") ? name.split(".").pop()! : "png";
-      const path = await api.attachSave(this.root, toBase64(buf), ext);
+      let buf = await file.arrayBuffer();
+      let ext = file.name.match(/\.([a-z0-9]{1,16})$/i)?.[1].toLowerCase() ?? (file.type.startsWith("image/") ? "png" : "txt");
+      if (ext === "pdf" || file.type === "application/pdf") {
+        const { extractPdf } = await import("./pdf-text");
+        buf = await extractPdf(buf);
+        ext = "txt";
+      }
+      if (pending !== this.attaching) return;
+      const path = await api.attachSave(folder, toBase64(buf), ext);
+      if (pending !== this.attaching) {
+        await api.attachRemove(path).catch(() => {});
+        return;
+      }
+      this.attachmentNames.set(path, file.name);
       this.pendingAttachments.push(path);
-      this.refreshAttachmentBar();
-      this.postNote("📎 Attached — it'll go with your next message.");
     } catch (e) {
-      this.postNote("Couldn't save the attachment: " + String(e));
+      if (pending === this.attaching) this.postNote("Couldn't attach " + file.name + ". " + String(e));
+    } finally {
+      pending.delete(file);
+      if (pending === this.attaching) this.refreshAttachmentBar();
     }
   }
 
   private async clearAttachments() {
+    this.attaching = new Set();
     const paths = this.pendingAttachments;
     this.pendingAttachments = [];
     this.refreshAttachmentBar();
     for (const p of paths) {
+      this.attachmentNames.delete(p);
       try { await api.attachRemove(p); } catch { /* best-effort */ }
     }
   }
 
   private refreshAttachmentBar() {
     this.attachEl.innerHTML = "";
+    this.sendBtn.disabled = !this.busy && !!this.attaching.size;
+    for (const file of this.attaching) {
+      const progress = document.createElement("span");
+      progress.className = "attach-chip";
+      progress.textContent = "Reading " + file.name + "…";
+      this.attachEl.append(progress);
+    }
     // Queued prompts first — one chip each with its own ✕, so a single mistake
     // can be dropped without clearing the whole queue.
     this.pendingPrompts.forEach((entry, i) => {
@@ -529,12 +616,15 @@ export class ChatPanel {
       };
       this.attachEl.appendChild(clearAll);
     }
-    this.pendingAttachments.forEach((path, i) => {
+    this.pendingAttachments.forEach(path => {
       const chip = document.createElement("button");
       chip.className = "attach-chip";
-      chip.textContent = `📎 ${i + 1}  ✕`;
-      chip.title = `Remove ${path}`;
+      const name = this.attachmentNames.get(path) ?? "Attachment";
+      chip.textContent = name + "  ×";
+      chip.title = "Remove " + name;
+      chip.setAttribute("aria-label", chip.title);
       chip.onclick = async () => {
+        this.attachmentNames.delete(path);
         this.pendingAttachments = this.pendingAttachments.filter((p) => p !== path);
         this.refreshAttachmentBar();
         try { await api.attachRemove(path); } catch { /* best-effort */ }
@@ -547,14 +637,18 @@ export class ChatPanel {
 
   /** `agentPrompt`, when given, is what the agent receives in place of the
    *  echoed `prefill` (Continue, a fresh-session recap). */
-  private async send(prefill?: string, agentPrompt?: string) {
+  private async send(prefill?: string, agentPrompt?: string, queuedFiles?: string[]) {
+    if (this.input.disabled) return;
+    if (!queuedFiles && this.attaching.size) { this.postNote("Wait for your attachment to finish loading."); return; }
     const message = prefill ?? this.input.value.trim();
-    const attachments = this.pendingAttachments;
+    const attachments = queuedFiles ?? this.pendingAttachments;
     if (!message && !attachments.length) return;
+    if (!queuedFiles) this.dictation.cancel();
     // Typing while a turn runs queues the prompt instead of dropping it; the
     // queue drains one entry per busy → idle transition.
     if (this.busy) {
       this.pendingPrompts.push({ text: message, attachments });
+      for (const path of attachments) this.attachmentNames.delete(path);
       this.pendingAttachments = [];
       this.input.value = "";
       this.input.style.height = "auto";
@@ -570,7 +664,8 @@ export class ChatPanel {
 
     // Gate before echoing the message — e.g. LingModel requires a LingCode
     // sign-in; this may open the sign-in flow. Abort silently if it fails/cancels.
-    if (!(await this.ensureAuth(this.getModel()))) return;
+    const context = this.context;
+    if (!(await this.ensureAuth(this.getModel())) || context !== this.context || this.busy) return;
 
     this.clearOptions();
     const echo = attachments.length
@@ -579,10 +674,13 @@ export class ChatPanel {
     this.append(echo, "user", true, "You");
     // The queue is consumed by this turn; don't delete the files — the agent
     // reads them by path while the turn runs.
-    this.pendingAttachments = [];
+    if (!queuedFiles) {
+      for (const path of attachments) this.attachmentNames.delete(path);
+      this.pendingAttachments = [];
+      this.input.value = "";
+      this.input.style.height = "auto";
+    }
     this.refreshAttachmentBar();
-    this.input.value = "";
-    this.input.style.height = "auto";
     this.setBusy(true);
     this.interrupted = false;
     this.stopped = false;
@@ -590,8 +688,13 @@ export class ChatPanel {
     this.lastAssistantText = "";
     this.lastWrittenPath = null;
     this.startThinkingLine();
+    this.currentReview = [];
+    this.manualWrites.clear();
+    const reported = new Set<string>();
+    const turn = await api.reviewBegin(cwd).catch(() => null);
 
     try {
+      if (this.stopped || context !== this.context) return;
       // A dropped connection resumes the same CLI session a few times on its
       // own; everything the agent already did is in that session.
       let prompt = agentPrompt ?? message;
@@ -603,7 +706,13 @@ export class ChatPanel {
         try {
           await claudeSend(
             { message: prompt, cwd, model: this.getModel(), resume: this.session, attachments: files },
-            (e) => this.handleEvent(e)
+            (e) => {
+              if (context !== this.context) return;
+              const file = e.kind === "edit" ? (e.input?.file_path ?? e.input?.path)
+                : e.kind === "tool" ? e.changedFile : null;
+              if (typeof file === "string" && file) reported.add(file);
+              this.handleEvent(e);
+            }
           );
         } catch (err) {
           this.turnError = String(err);
@@ -642,10 +751,17 @@ export class ChatPanel {
     } finally {
       this.endLive();
       this.stopThinkingLine();
+      const changes = turn ? await api.reviewFinish(turn, [...reported]).catch(() => []) : [];
+      if (context === this.context) {
+        this.currentReview = changes.filter(item => !this.manualWrites.has(this.reviewKey(item.file)));
+        this.applyFolds();
+        await this.saveHistory();
+      }
       this.setBusy(false);
-      this.applyFolds();
-      await this.saveHistory();
-      if (this.lastWrittenPath) this.onFileWritten(this.lastWrittenPath);
+      if (context === this.context) {
+        this.onFilesModified();
+        if (this.lastWrittenPath) this.onFileWritten(this.lastWrittenPath);
+      }
       this.drainPromptQueueIfIdle();
     }
   }
@@ -656,11 +772,11 @@ export class ChatPanel {
     if (this.busy || !this.pendingPrompts.length) return;
     if (this.optionsEl.childElementCount > 0) return;
     const next = this.pendingPrompts.shift()!;
-    this.pendingAttachments = next.attachments;
     this.refreshAttachmentBar();
     // Go through the same path a live click takes, so the transcript, thinking
     // indicator and CLI invocation are identical.
-    void this.send(next.text);
+    // A newer, unsent draft (and its files) stays in the composer.
+    void this.send(next.text, undefined, next.attachments);
   }
 
   /** Wait before a resume; Stop wakes it early. */
@@ -743,7 +859,12 @@ export class ChatPanel {
       case "tool":
         this.endLive();
         this.turnSteps++;
-        this.append(`🔧 ${e.name} ${e.detail}`, "tool", false);
+        if (e.changedFile) {
+          this.append("✏️ " + e.name + " " + e.changedFile + "\n" + e.name + " by Codex", "edit", true);
+          if (e.name !== "Deleted") this.lastWrittenPath = e.changedFile;
+        } else {
+          this.append(`🔧 ${e.name} ${e.detail}`, "tool", false);
+        }
         break;
       case "edit": {
         this.endLive();
@@ -774,7 +895,6 @@ export class ChatPanel {
         const promote = !!tail && tail.kind === "status" && tail.text.trim() === answer.trim();
         if (promote) { tail.el.remove(); this.entries.pop(); }
         if (answer.trim()) this.append(answer, "assistant", true, this.agentName(), true, !promote && answer.trim() !== last);
-        this.onFilesModified();
         break;
       }
       case "awaiting":
@@ -787,7 +907,6 @@ export class ChatPanel {
         if (!this.turnOutput && !this.stopped && this.turnError === null) {
           this.turnError = silentExitMessage(e.stderr, e.code);
         }
-        this.onFilesModified();
         break;
     }
   }
@@ -833,6 +952,7 @@ export class ChatPanel {
 
   private setBusy(b: boolean) {
     this.busy = b;
+    this.sendBtn.disabled = !b && !!this.attaching.size;
     this.sendBtn.textContent = b ? "■" : "↑";
     this.sendBtn.title = b ? "Stop" : "Send";
     this.sendBtn.classList.toggle("stop", b);
@@ -924,32 +1044,6 @@ function renderDiff(text: string): DocumentFragment {
     frag.appendChild(span);
     frag.appendChild(document.createTextNode("\n"));
   });
-  return frag;
-}
-
-function linkify(text: string, openLocal: (url: string) => void, suggest: (url: string) => void) {
-  const frag = document.createDocumentFragment();
-  let last = 0;
-  for (const { start, end, href, local } of previewLinks(text)) {
-    frag.append(document.createTextNode(text.slice(last, start)));
-    const a = document.createElement("a");
-    a.className = "chat-link";
-    a.textContent = text.slice(start, end);
-    a.href = "#";
-    if (local) {
-      suggest(href);
-      a.title = "Open in Preview";
-    }
-    a.onclick = async ev => {
-      ev.preventDefault();
-      if (local) { openLocal(href); return; }
-      try { await openUrl(href); }
-      catch (e) { await alertDialog("Couldn't open the link: " + String(e)); }
-    };
-    frag.append(a);
-    last = end;
-  }
-  frag.append(document.createTextNode(text.slice(last)));
   return frag;
 }
 

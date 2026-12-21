@@ -48,7 +48,10 @@ test("preview from a chat link, edit in split view and return to the project", a
   await page.locator(".chat-input").fill("Show a preview");
   await page.keyboard.press("Enter");
   const link = page.locator(".msg.assistant .chat-link");
-  await link.waitFor();
+  await link.waitFor().catch(async err => {
+    console.error((await page.locator("body").innerText()).slice(-750), errors);
+    throw err;
+  });
   await page.locator(".send-btn:not(.stop)").waitFor({ state: "attached" });
   assert.deepEqual(requests, []);
   assert.equal(await page.locator(".preview-recent option").count(), 2);

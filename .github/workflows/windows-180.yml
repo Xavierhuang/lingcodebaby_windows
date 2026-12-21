@@ -16,10 +16,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
@@ -32,10 +32,39 @@ jobs:
       - name: Compile the desktop app with bundled frontend
         working-directory: src-tauri
         run: cargo build --locked --features tauri/custom-protocol
+      # A cargo-built executable doesn't run the NSIS runtime bootstrapper.
+      - name: Verify the runner has Microsoft WebView2
+        shell: pwsh
+        run: |
+          $client = 'EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          function Get-WebViewVersion {
+            foreach ($key in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\$client", "HKCU:\Software\Microsoft\$client") {
+              $version = Get-ItemPropertyValue -Path $key -Name pv -ErrorAction SilentlyContinue
+              if ($version -and $version -ne '0.0.0.0') { return $version }
+            }
+          }
+          if (!(Get-WebViewVersion)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+              throw 'Unexpected WebView2 bootstrapper signature'
+            }
+            $installer = Start-Process $setup -ArgumentList '/silent','/install' -Wait -PassThru
+            if (!(Get-WebViewVersion)) { throw "WebView2 setup failed ($($installer.ExitCode))" }
+          }
+          Write-Host "WebView2 $(Get-WebViewVersion)"
       - name: Launch the app and exercise WebView2
         env:
           TEST_ENVIRONMENT: ${{ runner.environment }}
         run: node --test scripts/windows-smoke.mjs
+      - name: Diagnose startup failure
+        if: failure()
+        run: |
+          Get-Process lingcodebaby,msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Id,ProcessName,MainWindowTitle
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue |
+            Where-Object Message -Match 'lingcodebaby|msedgewebview2' | Select-Object -First 4 Message
+          exit 0
       - name: Rust tests
         if: success() || failure()
         working-directory: src-tauri

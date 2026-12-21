@@ -1,7 +1,7 @@
 import { EditorState, Compartment, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { indentUnit, syntaxHighlighting, HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, StreamLanguage } from "@codemirror/language";
+import { language as languageFacet, indentUnit, syntaxHighlighting, HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, StreamLanguage } from "@codemirror/language";
 import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
@@ -150,6 +150,16 @@ function languageFor(path: string) {
   const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   const ext = name === "makefile" ? "mk" : name.includes(".") ? name.split(".").pop()! : "";
   return languages.get(ext);
+}
+
+// Reuse the editor grammars in read-only reply snippets without mounting
+// an EditorView for every block in a long conversation.
+export function snippetParser(info: string) {
+  const aliases = new Map([["javascript", "js"], ["typescript", "ts"], ["python", "py"],
+    ["rust", "rs"], ["csharp", "cs"], ["c++", "cpp"], ["shell", "sh"], ["powershell", "ps1"]]);
+  const name = info.toLowerCase();
+  const support = languages.get(aliases.get(name) ?? name)?.support;
+  return support && EditorState.create({extensions: [support]}).facet(languageFacet)?.parser;
 }
 
 export function languageName(path: string) {

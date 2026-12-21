@@ -14,13 +14,14 @@ function tabIcon(path: string) {
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + path + '"/></svg>';
 }
 
-export interface ReviewItem { file: string; diff: string; }
+export interface ReviewItem { file: string; diff: string; id?: string; }
 
 export class PanelPane {
   onCollapsedChange: (collapsed: boolean) => void = () => {};
   /** The empty preview's Run app button; main.ts decides what running means. */
   onRunApp: () => void = () => {};
   onReviewFile: (path: string) => void = () => {};
+  onReviewAction: (id: string, file: string, undo: boolean) => Promise<void> = async () => {};
   onQuickOpen: () => void = () => {};
   /** Hosts main.ts mounts the file tree and the editor into. */
   readonly treeHost: HTMLElement;
@@ -37,6 +38,7 @@ export class PanelPane {
   private selected: TabKind = "preview";
   private collapsed = false;
   private split = false;
+  private reviewCount = document.createElement("span");
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -169,7 +171,17 @@ export class PanelPane {
   }
 
   setReview(items: ReviewItem[]) {
-    this.reviewHead.textContent = items.length ? `${items.length} changed file${items.length === 1 ? "" : "s"}` : "No changes";
+    const pending = items.filter(item => item.id).length;
+    const history = items.length - pending;
+    this.reviewHead.textContent = [
+      pending ? pending + " to review" : "",
+      history ? history + " in history" : "",
+    ].filter(Boolean).join(" · ") || "No changes";
+    const badge = this.reviewCount;
+    badge.className = "review-count";
+    badge.textContent = String(pending);
+    badge.hidden = !pending;
+    this.root.querySelector('.tab[aria-label="Review"]')?.append(badge);
     this.reviewList.innerHTML = "";
     if (!items.length) {
       const e = document.createElement("div");
@@ -178,13 +190,19 @@ export class PanelPane {
       this.reviewList.appendChild(e);
       return;
     }
+    if (pending) {
+      const hint = document.createElement("p");
+      hint.className = "review-hint";
+      hint.textContent = "Changes are on disk. Review them before the next prompt or switching chats.";
+      this.reviewList.append(hint);
+    }
     for (const it of items) {
       const box = document.createElement("div");
       box.className = "review-file";
       const name = document.createElement("button");
       name.className = "name";
-      name.textContent = it.file;
-      name.title = "Open in editor";
+      name.textContent = it.file.split(/[\\/]/).slice(-2).join("/");
+      name.title = "Open " + it.file;
       name.onclick = () => this.onReviewFile(it.file);
       const pre = document.createElement("pre");
       for (const line of it.diff.split("\n")) {
@@ -193,8 +211,30 @@ export class PanelPane {
         span.textContent = line + "\n";
         pre.appendChild(span);
       }
-      box.appendChild(name);
-      box.appendChild(pre);
+      const row = document.createElement("div");
+      row.className = "review-row";
+      row.append(name);
+      const id = it.id;
+      if (id) {
+        for (const undo of [true, false]) {
+          const action = document.createElement("button");
+          action.className = "btn sm" + (undo ? " undo-review" : " primary keep-review");
+          action.textContent = undo ? "Undo" : "Keep";
+          action.onclick = async () => {
+            const buttons = row.querySelectorAll("button");
+            buttons.forEach(b => b.disabled = true);
+            try { await this.onReviewAction(id, it.file, undo); }
+            finally { buttons.forEach(b => b.disabled = false); }
+          };
+          row.append(action);
+        }
+      } else {
+        const label = document.createElement("span");
+        label.textContent = "History";
+        label.className = "faint";
+        row.append(label);
+      }
+      box.append(row, pre);
       this.reviewList.appendChild(box);
     }
   }
@@ -229,6 +269,7 @@ export class PanelPane {
       b.setAttribute("aria-pressed", String(!this.split && t.kind === this.selected));
       b.innerHTML = `${tabIcon(t.icon)}<span class="tab-title">${t.title}</span>`;
       b.onclick = () => this.select(t.kind);
+      if (t.kind === "review" && this.reviewCount.textContent) b.append(this.reviewCount);
       this.strip.appendChild(b);
     }
   }

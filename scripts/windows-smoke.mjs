@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -27,10 +27,22 @@ test("packaged frontend opens and displays a local site inside WebView2", {timeo
   await once(server, "listening");
   t.after(() => server.close());
   const proc = spawn("src-tauri/target/debug/lingcodebaby.exe", [], {
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9224 --remote-debugging-address=127.0.0.1" },
+    env: {
+      ...process.env,
+      WEBVIEW2_USER_DATA_FOLDER: join(process.env.RUNNER_TEMP, "lingcode-webview-test"),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9224 --remote-debugging-address=127.0.0.1",
+    },
     stdio: "inherit",
   });
-  t.after(() => { if (proc.exitCode === null) proc.kill(); });
+  t.after(() => {
+    if (proc.exitCode === null) {
+      try {
+        console.log(execFileSync("powershell.exe", ["-NoProfile", "-Command",
+          "Get-Process lingcodebaby,msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Id,ProcessName,MainWindowTitle; exit 0"], {encoding: "utf8"}));
+      } catch { /* best effort */ }
+      proc.kill();
+    }
+  });
   const endpoint = "http://127.0.0.1:9224";
   for (let i = 0; i < 90; i++) {
     assert.equal(proc.exitCode, null, "LingCodeBaby exited during startup");
@@ -40,9 +52,18 @@ test("packaged frontend opens and displays a local site inside WebView2", {timeo
   const browser = await chromium.connectOverCDP(endpoint, { timeout: 12000 });
   t.after(() => browser.close());
   const page = browser.contexts()[0].pages()[0] ?? await browser.contexts()[0].waitForEvent("page", {timeout: 12000});
+  console.log("WebView2 page", page.url());
+  page.on("pageerror", error => console.error(error.message));
+  page.on("console", msg => { if (msg.type() === "error") console.error(msg.text()); });
   page.setDefaultTimeout(12000);
   await page.getByText("LingCodeBaby 1.8.0", {exact: true}).waitFor();
   console.log("Loaded LingCodeBaby 1.8.0 in WebView2", browser.version());
+  await page.getByRole("button", {name: "Attach files"}).waitFor();
+  await page.getByRole("button", {name: "Dictate a message"}).click();
+  await page.getByText("Start dictation", {exact: true}).waitFor();
+  await page.locator(".modal-cancel").click();
+  assert.equal(await page.locator(".dictate").getAttribute("aria-pressed"), "false");
+  console.log("PASS attachment button and Windows dictation prompt without microphone access");
   const input = page.getByRole("textbox", { name: "Local preview address" });
   await input.fill("http://127.0.0.1:" + server.address().port + "/app?demo=1#top");
   await input.press("Enter");

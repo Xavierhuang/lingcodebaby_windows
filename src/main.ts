@@ -187,6 +187,7 @@ chat.onOpenFolder = () => doOpenFolder();
 chat.onChatSaved = () => refreshConversations();
 chat.onBusyChange = (busy) => {
   conversations.setRunning(busy ? chat.currentChatId() : null);
+  if (busy) panel.setReview(chat.editedFiles().map(({file, diff}) => ({file, diff})));
   runBtn.disabled = busy;
   runBtn.title = busy ? "Wait for the current reply to finish — the app is being changed right now." : "Run your app";
 };
@@ -201,6 +202,25 @@ tree.onRename = (from, to) => editor.rename(from, to);
 tree.canTrash = path => editor.canTrash(path);
 tree.onTrash = path => editor.trashed(path);
 panel.onReviewFile = path => void openFile(projectFile(path), true);
+panel.onReviewAction = async (id, file, undo) => {
+  if (!chat.hasChange(id) || chat.isBusy()) return;
+  if (undo && !await confirmDialog("Restore " + file + " to its state before the last agent turn?", "Undo changes")) return;
+  if (!chat.hasChange(id) || chat.isBusy()) return;
+  if (undo && !editor.canTrash(projectFile(file))) {
+    await alertDialog("Save or discard your open draft before undoing this edit.");
+    return;
+  }
+  try {
+    await api.reviewResolve(id, undo);
+    if (!chat.hasChange(id)) return;
+    chat.resolveChange(id, undo);
+    panel.setReview(chat.editedFiles());
+    if (undo) {
+      await editor.refresh();
+      panel.preview.projectEdited();
+    }
+  } catch (e) { await alertDialog(String(e)); }
+};
 panel.onQuickOpen = () => {
   if (!folder) { void doOpenFile(); return; }
   const project = folder;
@@ -210,7 +230,10 @@ panel.onQuickOpen = () => {
 };
 editor.onSelection = path => tree.selectPath(path);
 editor.onDirtyChange = updateTitle;
-editor.onSaved = () => panel.preview.projectEdited();
+editor.onSaved = path => {
+  chat.editorSaved(path);
+  panel.preview.projectEdited();
+};
 getCurrentWindow().onCloseRequested(async event => {
   document.querySelector<HTMLDialogElement>(".quick-open")?.close();
   if (!await editor.canClose()) event.preventDefault();
@@ -417,17 +440,22 @@ async function loadFolder(picked: string) {
   panel.setReview([]);
   store = new ChatStore(path);
   editor.reset();
-  await tree.setRoot(path);
-  conversations.setProject(baseName(path));
-  projectName.textContent = baseName(path);
-  projectName.classList.remove("none");
-  runBtn.hidden = false;
-  publishBtn.hidden = false;
-  kindPill.hidden = false;
-  await refreshRunTarget();
+  chat.setProjectLoading(true);
   chat.setStore(path, store);
-  updateTitle();
-  await openLatestOrNew();
+  try {
+    await tree.setRoot(path);
+    conversations.setProject(baseName(path));
+    projectName.textContent = baseName(path);
+    projectName.classList.remove("none");
+    runBtn.hidden = false;
+    publishBtn.hidden = false;
+    kindPill.hidden = false;
+    await refreshRunTarget();
+    updateTitle();
+    await openLatestOrNew();
+  } finally {
+    chat.setProjectLoading(false);
+  }
   // Wire the LingCode Cloud backend for signed-in users and say so once — the
   // feature is otherwise silent, and "connected" is easy to mistake for
   // "provisioned". Mirrors the Mac note in scaffoldCloudBackend:.

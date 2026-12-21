@@ -9,7 +9,7 @@ import { alertDialog, choiceDialog } from "./ui";
 // One view for the panel and full editor. FileTab owns everything that should
 // survive switching away, including CodeMirror's undo history and selection.
 export class FilesEditor {
-  onSaved: () => void = () => {};
+  onSaved: (path: string) => void = () => {};
   onDirtyChange: () => void = () => {};
   onSelection: (path: string) => void = () => {};
   private tabs = new FileTabs();
@@ -205,7 +205,7 @@ export class FilesEditor {
       }
       if (result !== "saved") return false;
       this.show();
-      this.onSaved();
+      this.onSaved(path);
       return !tab.dirty;
     } catch (e) {
       this.renderTabs();
