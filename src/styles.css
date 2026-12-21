@@ -183,9 +183,10 @@ input.field:focus, textarea.field:focus, select.field:focus { outline: none; bor
   background: color-mix(in srgb, var(--text) 7%, transparent); border-radius: 4px;
 }
 .code-card {
-  width: 100%; margin: 4px 0; border: 1px solid var(--border-strong); border-radius: var(--radius-card);
+  width: 100%; margin: 12px 0; border: 1px solid var(--border-strong); border-radius: var(--radius-card);
   white-space: normal; background: var(--canvas); overflow: hidden;
 }
+.code-card:only-child { margin-block: 8px; }
 .code-card header {
   display: flex; align-items: center; justify-content: space-between; padding: 5px 8px 5px 12px;
   border-bottom: 1px solid var(--border); background: var(--sidebar); color: var(--text-2);
@@ -457,7 +458,7 @@ input.field:focus, textarea.field:focus, select.field:focus { outline: none; bor
 .review-file pre span.add, .review-file pre span.del { background: color-mix(in srgb, currentColor 7%, transparent); }
 .review-file .name { font-weight: 600; margin-bottom: 4px; font-size: 12px; padding: 0; background: none; border: 0; cursor: pointer; text-align: left; color: var(--link); overflow-wrap: anywhere; }
 .review-file .name:hover { text-decoration: underline; }
-.review-file pre { margin: 0; white-space: pre-wrap; font-family: Menlo, Consolas, monospace; font-size: 11px; background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-button); padding: 8px; }
+.review-file pre { margin: 0; white-space: pre-wrap; font-family: Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-button); padding: 8px; }
 .review-file .add { color: var(--diff-add); }
 .review-file .del { color: var(--diff-del); }
 

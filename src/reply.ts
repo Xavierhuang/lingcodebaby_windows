@@ -59,13 +59,15 @@ export function renderReply(text: string, openLocal: (url: string) => void, sugg
       frag.append(codeCard(part.text, part.language));
       continue;
     }
+    // Block margins already separate code cards from the surrounding prose.
+    const prose = part.text.replace(/^[\r\n]+|[\r\n]+$/g, "");
     let last = 0;
-    for (const { start, end, href, local } of previewLinks(part.text)) {
-      const quoted = part.text[start - 1] === "`" && part.text[end] === "`";
-      appendInline(frag, part.text.slice(last, quoted ? start - 1 : start));
+    for (const { start, end, href, local } of previewLinks(prose)) {
+      const quoted = prose[start - 1] === "`" && prose[end] === "`";
+      appendInline(frag, prose.slice(last, quoted ? start - 1 : start));
       const a = document.createElement("a");
       a.className = "chat-link";
-      a.textContent = part.text.slice(start, end);
+      a.textContent = prose.slice(start, end);
       a.href = "#";
       if (local) {
         suggest(href);
@@ -80,7 +82,7 @@ export function renderReply(text: string, openLocal: (url: string) => void, sugg
       frag.append(a);
       last = quoted ? end + 1 : end;
     }
-    appendInline(frag, part.text.slice(last));
+    appendInline(frag, prose.slice(last));
   }
   return frag;
 }

@@ -77,7 +77,7 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
         const before = baseline.get(path), after = files.get(path);
         if (before === undefined || after === undefined || before === after) continue;
         pending.set(path, { before, after });
-        changes.push({ file: path, id: path, diff: "- " + before + "\n+ " + after });
+        changes.push({ file: path.slice(FOLDER.length + 1), id: path, diff: "- " + before + "\n+ " + after });
       }
       return changes as T;
     }

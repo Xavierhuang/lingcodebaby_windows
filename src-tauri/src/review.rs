@@ -112,6 +112,12 @@ impl Turn {
                 preview = preview.chars().take(32_768).collect();
                 preview.push_str("\n… Open the file to see more.");
             }
+            // Use the actual project-relative path for the editor's draft check,
+            // even when an agent reports a path with redundant components.
+            let Ok(relative) = path.strip_prefix(&self.root) else {
+                continue;
+            };
+            let file = relative.to_string_lossy().replace('\\', "/");
             let id = uuid::Uuid::new_v4().to_string();
             self.changes.insert(
                 id.clone(),
@@ -263,6 +269,7 @@ mod tests {
             path.to_string_lossy().into_owned(),
         ]);
         assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file, "src/code.ts");
         assert!(items[0].diff.contains("+new"));
         turn.resolve(&items[0].id, true).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), old);

@@ -1,81 +1,81 @@
-// Only the child app in this disposable Windows job has a local test port.
-// No real microphone, credentials, paid model calls or installer are used.
+// Only a disposable CI build includes the test module. The shipping frontend,
+// Tauri config and app permissions are unchanged. No debugging port is needed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
-import { chromium } from "playwright-core";
+import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { samplePdf } from "./sample-pdf.mjs";
 
-test("packaged frontend opens and displays a local site inside WebView2", {timeout: 90000}, async t => {
+test("Windows x64 app with a bundled WebView2 test module", async t => {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.TEST_ENVIRONMENT, "github-hosted");
   assert.equal(process.platform, "win32");
+  const temp = await mkdtemp(join(process.env.RUNNER_TEMP, "lingcode-smoke-"));
+  const dist = join(temp, "dist");
+  const folder = join(temp, "workspace");
+  const file = join(folder, "src", "hello.ts");
+  const result = join(temp, "result.json");
+  await mkdir(join(folder, "src"), {recursive:true});
+  await writeFile(file, "const title = 'before';\r\n");
   const prefs = join(process.env.APPDATA, "com.lingcodebaby.app");
-  await mkdir(prefs, {recursive: true});
+  await mkdir(prefs, {recursive:true});
   await writeFile(join(prefs, "prefs.json"), JSON.stringify({
     model: "lingmodel", play_sounds: false, onboarding_complete: true,
   }), {flag: "wx"});
-  const server = createServer((_, res) => {
-    res.writeHead(200, {"Content-Type": "text/html"});
-    res.end("<h1>Local preview ready</h1><input placeholder='Draft'>");
+
+  let requests = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/app?demo=1") requests++;
+    res.writeHead(200, {"Content-Type":"text/html", "Cache-Control":"no-store"});
+    res.end('<input placeholder="Draft"><script>' +
+      'const draft = document.querySelector("input"); draft.value = "Keep this";' +
+      'onmessage = e => { if (e.source === parent) parent.postMessage(draft.value, e.origin) };' +
+      'parent.postMessage("loaded", "*");</script>');
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  await cp("dist", dist, {recursive:true});
+  const pdf = (await readdir(join(dist, "assets"))).find(name => /^pdf-text-.*\.js$/.test(name));
+  assert.ok(pdf, "Built PDF module is missing");
+  const config = {folder, file, result, origin, pdf, bytes:[...samplePdf()]};
+  const index = await readFile(join(dist, "index.html"), "utf8");
+  const script = await readFile("scripts/webview-check.mjs", "utf8");
+  await writeFile(join(dist, "webview-check.js"), "const fixture = " + JSON.stringify(config) + ";\n" + script);
+  await writeFile(join(dist, "index.html"), index.replace("</body>", '<script type="module" src="/webview-check.js"></script></body>'));
+
+  execFileSync("cargo", ["build", "--locked", "--features", "tauri/custom-protocol"], {
+    cwd: "src-tauri", stdio: "inherit",
+    env: { ...process.env, TAURI_CONFIG: JSON.stringify({build:{frontendDist:dist}}) },
+  });
   const proc = spawn("src-tauri/target/debug/lingcodebaby.exe", [], {
-    env: {
-      ...process.env,
-      WEBVIEW2_USER_DATA_FOLDER: join(process.env.RUNNER_TEMP, "lingcode-webview-test"),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9224 --remote-debugging-address=127.0.0.1",
-    },
+    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(temp, "webview") },
     stdio: "inherit",
   });
-  t.after(() => {
-    if (proc.exitCode === null) {
-      try {
-        console.log(execFileSync("powershell.exe", ["-NoProfile", "-Command",
-          "Get-Process lingcodebaby,msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Id,ProcessName,MainWindowTitle; exit 0"], {encoding: "utf8"}));
-      } catch { /* best effort */ }
-      proc.kill();
-    }
-  });
-  const endpoint = "http://127.0.0.1:9224";
-  for (let i = 0; i < 90; i++) {
+  t.after(() => { if (proc.exitCode === null) proc.kill(); });
+  const deadline = Date.now() + 60000;
+  let progress;
+  while (Date.now() < deadline) {
     assert.equal(proc.exitCode, null, "LingCodeBaby exited during startup");
-    if (await fetch(endpoint + "/json/version").then(r => r.ok).catch(() => false)) break;
-    await delay(400);
+    let status;
+    try { status = JSON.parse(await readFile(result, "utf8")); }
+    catch (e) {
+      if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
+    }
+    if (status && progress !== status.step) console.log(status.step);
+    if (status) progress = status.step;
+    if (status?.error) assert.fail(status.error);
+    if (status?.done) {
+      assert.equal(requests, 1, "Preview unexpectedly reloaded");
+      assert.equal(await readFile(file, "utf8"), "const title = 'before';\r\n");
+      return;
+    }
+    await delay(150);
   }
-  const browser = await chromium.connectOverCDP(endpoint, { timeout: 12000 });
-  t.after(() => browser.close());
-  const page = browser.contexts()[0].pages()[0] ?? await browser.contexts()[0].waitForEvent("page", {timeout: 12000});
-  console.log("WebView2 page", page.url());
-  page.on("pageerror", error => console.error(error.message));
-  page.on("console", msg => { if (msg.type() === "error") console.error(msg.text()); });
-  page.setDefaultTimeout(12000);
-  await page.getByText("LingCodeBaby 1.8.0", {exact: true}).waitFor();
-  console.log("Loaded LingCodeBaby 1.8.0 in WebView2", browser.version());
-  await page.getByRole("button", {name: "Attach files"}).waitFor();
-  await page.getByRole("button", {name: "Dictate a message"}).click();
-  await page.getByText("Start dictation", {exact: true}).waitFor();
-  await page.locator(".modal-cancel").click();
-  assert.equal(await page.locator(".dictate").getAttribute("aria-pressed"), "false");
-  console.log("PASS attachment button and Windows dictation prompt without microphone access");
-  const input = page.getByRole("textbox", { name: "Local preview address" });
-  await input.fill("http://127.0.0.1:" + server.address().port + "/app?demo=1#top");
-  await input.press("Enter");
-  const frame = page.frameLocator(".preview-frame");
-  await frame.getByText("Local preview ready").waitFor();
-  await frame.getByPlaceholder("Draft").fill("Keep this");
-  await page.locator(".split-view").click();
-  await page.locator(".cm-editor").waitFor();
-  assert.equal(await frame.getByPlaceholder("Draft").inputValue(), "Keep this");
-  await page.locator(".expand-editor").click();
-  await page.locator(".chat-input").waitFor();
-  await page.locator(".project-home").click();
-  assert.equal(await input.inputValue(), "");
-  console.log("PASS native local preview, split editor, preserved page state and return to chat");
+  assert.fail("WebView2 timed out at " + (progress || "startup"));
 });

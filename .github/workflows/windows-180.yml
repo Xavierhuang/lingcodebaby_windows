@@ -29,9 +29,6 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Compile the desktop app with bundled frontend
-        working-directory: src-tauri
-        run: cargo build --locked --features tauri/custom-protocol
       # A cargo-built executable doesn't run the NSIS runtime bootstrapper.
       - name: Verify the runner has Microsoft WebView2
         shell: pwsh
@@ -54,7 +51,7 @@ jobs:
             if (!(Get-WebViewVersion)) { throw "WebView2 setup failed ($($installer.ExitCode))" }
           }
           Write-Host "WebView2 $(Get-WebViewVersion)"
-      - name: Launch the app and exercise WebView2
+      - name: Compile, launch and exercise WebView2
         env:
           TEST_ENVIRONMENT: ${{ runner.environment }}
         run: node --test scripts/windows-smoke.mjs
