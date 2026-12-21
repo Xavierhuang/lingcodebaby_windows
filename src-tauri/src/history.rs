@@ -12,7 +12,6 @@
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const TRANSCRIPT_FILE: &str = "chat-baby.json";
 const LEGACY_SHARED_FILE: &str = "chat.json";
@@ -39,13 +38,6 @@ pub fn ensure_lingcode_dir(root: &str) -> PathBuf {
 
 fn transcript_path(root: &str) -> PathBuf {
     ensure_lingcode_dir(root).join(TRANSCRIPT_FILE)
-}
-
-fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// Load this folder's saved conversation. Returns the stored document
@@ -132,28 +124,27 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Save a pasted/dropped image under `<project>/.lingcode/attachments/` and
-/// return its absolute path. The path (not the bytes) is handed to the agent,
-/// which views it with its Read tool — same contract as the Mac app.
+/// Convert Word documents locally and pass only a text path to the agent.
 #[tauri::command]
-pub fn attach_save(folder: String, data_base64: String, ext: String) -> Result<String, String> {
-    let bytes = base64_decode(&data_base64).ok_or("Attachment data was not valid base64.")?;
-    if bytes.is_empty() {
-        return Err("Attachment was empty.".into());
-    }
-    let dir = ensure_lingcode_dir(&folder).join("attachments");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+pub async fn attach_save(folder: String, data_base64: String, ext: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_attachment(&folder, &data_base64, &ext))
+        .await.map_err(|e| e.to_string())?
+}
 
-    // Disambiguate repeated pastes within the same second.
-    let ext = ext.trim_start_matches('.');
-    let ext = if ext.is_empty() { "png" } else { ext };
-    let stamp = unix_secs();
-    let mut path = dir.join(format!("pasted-{stamp}.{ext}"));
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("pasted-{stamp}-{n}.{ext}"));
-        n += 1;
+fn save_attachment(folder: &str, data: &str, ext: &str) -> Result<String, String> {
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    if ext.is_empty() || ext.len() > 16 || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("Invalid attachment extension.".into());
     }
+    if data.len() > 20 * 1024 * 1024 { return Err("Attachments must be 15 MiB or smaller.".into()); }
+    let bytes = base64_decode(data).ok_or("Attachment data was not valid base64.")?;
+    if bytes.is_empty() { return Err("Attachment was empty.".into()); }
+    let (bytes, ext) = if ext == "docx" {
+        (crate::document::word_text(&bytes)?.into_bytes(), "txt".to_string())
+    } else { (bytes, ext) };
+    let dir = ensure_lingcode_dir(folder).join("attachments");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("pasted-{}.{}", uuid::Uuid::new_v4(), ext));
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().replace('\\', "/"))
 }

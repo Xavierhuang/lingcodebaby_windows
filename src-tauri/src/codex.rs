@@ -313,7 +313,7 @@ impl Translator {
                                     "delete" => "Deleted",
                                     _ => "Edited",
                                 };
-                                out.push(json!({ "kind": "tool", "name": name, "detail": clip(str_of(ch, "path")) }));
+                                out.push(json!({ "kind": "tool", "name": name, "detail": clip(str_of(ch, "path")), "changedFile": str_of(ch, "path") }));
                             }
                         }
                     }
@@ -599,6 +599,7 @@ mod tests {
         assert_eq!(ev[2]["detail"], "bash -lc ls"); // shown once, not twice
         assert_eq!(ev[3]["name"], "Created");
         assert_eq!(ev[4]["name"], "Edited");
+        assert_eq!(ev[4]["changedFile"], "a.txt");
         assert_eq!(ev[6]["text"], "Done.");
         assert_eq!(ev[6]["is_error"], false);
         assert!(tr.finished);

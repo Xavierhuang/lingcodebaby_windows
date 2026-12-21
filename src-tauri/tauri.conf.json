@@ -19,6 +19,7 @@
         "minWidth": 1000,
         "minHeight": 480,
         "resizable": true,
+        "dragDropEnabled": false,
         "center": true
       }
     ],

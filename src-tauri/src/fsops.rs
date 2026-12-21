@@ -292,7 +292,7 @@ pub fn read_text_file(path: String) -> Result<String, String> {
 
 #[derive(Serialize)]
 pub struct FileIndex {
-    files: Vec<String>,
+    pub(crate) files: Vec<String>,
     truncated: bool,
 }
 
@@ -305,7 +305,7 @@ pub async fn project_files(folder: String) -> Result<FileIndex, String> {
         .map_err(|e| e.to_string())?
 }
 
-fn index_files(root: &Path, limit: usize) -> Result<FileIndex, String> {
+pub(crate) fn index_files(root: &Path, limit: usize) -> Result<FileIndex, String> {
     if !root.is_dir() {
         return Err("The project folder is unavailable.".into());
     }

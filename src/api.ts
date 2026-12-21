@@ -51,7 +51,14 @@ export interface StoredHistory {
   adopted_legacy?: boolean;
 }
 
+export interface ReviewChange { id: string; file: string; diff: string; }
+
 export const api = {
+  reviewBegin: (folder: string) => invoke<string>("review_begin", { folder }),
+  reviewFinish: (turn: string, files: string[]) => invoke<ReviewChange[]>("review_finish", { turn, files }),
+  reviewResolve: (id: string, undo: boolean) => invoke<void>("review_resolve", { id, undo }),
+  dictate: () => invoke<string>("voice_input"),
+  cancelVoice: () => invoke<void>("voice_cancel"),
   listDir: (path: string) => invoke<DirEntry[]>("list_dir", { path }),
   projectFiles: (folder: string) => invoke<{ files: string[]; truncated: boolean }>("project_files", { folder }),
   readFile: (path: string) => invoke<string>("read_text_file", { path }),
@@ -143,7 +150,7 @@ export type ChatEvent =
   /** A token chunk of the reply as it is written; the whole block follows as "text". */
   | { kind: "delta"; text: string }
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; name: string; detail: string }
+  | { kind: "tool"; name: string; detail: string; changedFile?: string }
   | { kind: "edit"; name: string; input: any }
   | { kind: "ask_user"; question: string; options: string[] }
   | { kind: "result"; text: string; is_error: boolean }

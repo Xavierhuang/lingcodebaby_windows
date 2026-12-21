@@ -1,0 +1,42 @@
+name: Windows 1.8.0 feature checks
+on:
+  push:
+    branches: [feature/windows-1.8.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 build and WebView2 smoke test
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Compile the desktop app with bundled frontend
+        working-directory: src-tauri
+        run: cargo build --locked --features tauri/custom-protocol
+      - name: Launch the app and exercise WebView2
+        env:
+          TEST_ENVIRONMENT: ${{ runner.environment }}
+        run: node --test scripts/windows-smoke.mjs
+      - name: Rust tests
+        if: success() || failure()
+        working-directory: src-tauri
+        run: cargo test --locked --lib --features tauri/custom-protocol
