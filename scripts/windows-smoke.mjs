@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { samplePdf } from "./sample-pdf.mjs";
 
@@ -15,7 +15,11 @@ test("Windows x64 app with a bundled WebView2 test module", async t => {
   assert.equal(process.env.TEST_ENVIRONMENT, "github-hosted");
   assert.equal(process.platform, "win32");
   const temp = await mkdtemp(join(process.env.RUNNER_TEMP, "lingcode-smoke-"));
-  const dist = join(temp, "dist");
+  // Tauri tries URL deserialization before PathBuf. A Windows drive letter
+  // in frontendDist can be parsed as a URL scheme, leaving no embedded assets.
+  await mkdir("src-tauri/target", {recursive:true});
+  const dist = await mkdtemp("src-tauri/target/smoke-dist-");
+  const frontendDist = relative("src-tauri", dist).replaceAll("\\", "/");
   const folder = join(temp, "workspace");
   const file = join(folder, "src", "hello.ts");
   const result = join(temp, "result.json");
@@ -51,9 +55,11 @@ test("Windows x64 app with a bundled WebView2 test module", async t => {
 
   execFileSync("cargo", ["build", "--locked", "--features", "tauri/custom-protocol"], {
     cwd: "src-tauri", stdio: "inherit",
-    env: { ...process.env, TAURI_CONFIG: JSON.stringify({build:{frontendDist:dist}}) },
+    env: { ...process.env, TAURI_CONFIG: JSON.stringify({build:{frontendDist}}) },
   });
-  const proc = spawn("src-tauri/target/debug/lingcodebaby.exe", [], {
+  const executable = "src-tauri/target/debug/lingcodebaby.exe";
+  assert.ok((await readFile(executable)).includes("webview-check.js"), "WebView2 test assets were not embedded");
+  const proc = spawn(executable, [], {
     env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(temp, "webview") },
     stdio: "inherit",
   });
@@ -77,5 +83,12 @@ test("Windows x64 app with a bundled WebView2 test module", async t => {
     }
     await delay(150);
   }
+  execFileSync("powershell.exe", ["-NoProfile", "-Command", [
+    "Add-Type -AssemblyName UIAutomationClient",
+    "$app = Get-Process -Id " + proc.pid,
+    "$app | Format-Table ProcessName,MainWindowTitle,Responding",
+    "$root = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)",
+    "$root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | Select-Object -First 30 | ForEach-Object { $_.Current.Name }",
+  ].join("; ")], {stdio:"inherit"});
   assert.fail("WebView2 timed out at " + (progress || "startup"));
 });

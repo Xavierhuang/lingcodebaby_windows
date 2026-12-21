@@ -10,7 +10,7 @@ A chat-first workspace, laid out like the Mac app's Simple mode:
 
 - **Chats** (left, 240 px) — every conversation for the open folder, grouped by
   day, with search. Stored as `<folder>/.lingcode/chats/<id>.json`.
-- **Chat** (centre) — drives the `claude` CLI as a subprocess. Each finished
+- **Chat** (centre) — uses the selected Claude or Codex CLI. Each finished
   turn folds its commands and edits behind one line ("Edited 2 files · Ran 1
   command"); *Show all steps* expands them. The composer has the model picker
   (Best quality / Fast / Cheap, plus LingModel) and Stop in place of Send.
@@ -22,6 +22,42 @@ A chat-first workspace, laid out like the Mac app's Simple mode:
 
 Plus **Deploy to LingCode Cloud** — tars the open folder and ships it to the
 LingCode Cloudflare Workers API.
+
+## Chat and review in 1.8.0
+
+Replies support inline code, bold text and fenced code blocks. **Copy code**
+copies the original snippet, including indentation and line breaks.
+
+**Attach** a file, paste a screenshot or drop files into the composer. PDF and
+Word (.docx) attachments are converted locally to plain text before sending.
+Only selectable PDF text and the main Word document body are included. Scans,
+embedded images, passwords, OCR and editing the original document are outside
+this workflow. Files can be up to 15 MiB each. Extraction allows up to 250 PDF
+pages, 8 MiB of Word body XML and 1 MiB of extracted text per document.
+
+Remove an attachment with its × button or press **Esc** in the composer to clear
+pending files. On send, the selected agent receives the file paths. Copies or
+extracted text stay in `.lingcode/attachments` inside the project. **Publish**
+excludes the private `.lingcode` directory.
+
+On Windows, select the microphone and confirm **Start dictation**. Speak one
+phrase and pause. Windows may send speech to Microsoft for online recognition.
+Edit the transcript before sending, or press **Esc** while listening to cancel.
+If recognition is unavailable, check Windows microphone access and speech
+settings or try **Win+H** in the composer.
+
+**Review** shows a count of eligible edits from the latest agent turn.
+Changes are already on disk. **Keep** dismisses a change. **Undo** asks for
+confirmation and restores the whole file to its pre-turn contents. Review the
+diff first, especially if another program edited the file during the turn.
+An unsaved draft or a newer disk edit blocks the restore. The next prompt,
+switching chats and closing the window end the review. History is read-only.
+
+Review uses an in-memory snapshot of existing UTF-8 project files reported
+by the agent. It skips hidden and generated folders, symlinks and binary files.
+The snapshot covers up to 10,000 directory entries, 512 KiB per file and
+16 MiB overall. Up to 64 changed files receive controls. New and deleted files
+can appear in the history without controls.
 
 ## Editing a project
 
@@ -91,12 +127,18 @@ Linux builds do not bundle Claude Code yet; install it from
 - For the chat panel in a dev build: the [`claude` CLI](https://docs.claude.com/claude-code)
   on PATH (release builds bundle it via `scripts/fetch-claude-windows.ps1`).
 
-## Preview checks
+## Browser and Windows checks
 
-Run `npm test` with Node 22.18+ for the editor and URL tests. To exercise
-the complete preview workflow, install the test browser once with
-`npx playwright-core install chromium`, then run `npm run test:preview`.
-The test uses a mock project and a temporary loopback server.
+Run `npm test` with Node 22.18+ for the TypeScript tests. Install Chromium
+once with `npx playwright-core install chromium`, then run `npm run test:preview`
+and `npm run test:chat`. These checks use a temporary local server, an in-memory
+project, a scripted agent and simulated speech. The PDF worker runs locally.
+
+The Windows feature workflow compiles a disposable test build with a copy of
+the bundled frontend. Its test module runs inside WebView2 and checks the
+composer, microphone consent, local preview, split view, PDF text and a native
+file restore. It uses a temporary project and never starts the microphone.
+This workflow leaves release signing and publishing untouched.
 
 ## Develop / run
 
@@ -145,9 +187,9 @@ Tracked against `lingcodebaby_mac` (Cocoa/Objective-C).
 
 ### At parity
 
-Chat with per-project history (`<project>/.lingcode/chat-baby.json`, restored on
+Chat with per-project history (`<project>/.lingcode/chats/`, restored on
 folder-open and resumed with `claude --resume`), New Conversation, queued prompts,
-pasted/dropped image attachments, thinking toggle, Stop, sounds, the ask_user
+chat bubbles, attachments, Codex support, thinking toggle, Stop, sounds, the ask_user
 choice chips, model picker (LingModel / Default / Opus / Sonnet / Fable / Haiku),
 custom endpoint, personal Anthropic key, LingCode sign-in + Sign Out, onboarding
 gate, deploy, Quinny (including `.qn` highlighting and the file-tree actions),
@@ -165,24 +207,11 @@ window, and the auto-updater.
   `lingcodebaby://` URL scheme; same flow, no scheme registration needed.
 - A question arriving while the window is in the background flashes the taskbar
   button instead of badging the dock.
-- The chat transcript is a flat list, not the Mac's stacked "bubble" view
-  (`LCBBubbleTranscript` + `LCBTheme`). Cosmetic only.
 
-### Not implemented (platform or scope)
+### Remaining differences
 
-- **Voice mode** (`LCBVoiceCoordinator`/`Recognizer`/`Speaker`/`WakePhraseDetector`).
-  Speech-to-text is the blocker: `SFSpeechRecognizer` has no WebView2 equivalent
-  (Chromium's `SpeechRecognition` is not shipped in WebView2). Would need
-  `Windows.Media.SpeechRecognition` via a WinRT binding, or a cloud STT service.
-  Text-to-speech alone is available (`speechSynthesis`) if half the feature is useful.
-- **Codex provider** (`LCBCodexAdapter` + `LCBCodexProtocol` + `LCBCodexTransport`,
-  ~1700 lines). The `codex` CLI does run on Windows, so this is portable — it is a
-  standalone project (JSON-RPC app-server transport, approval plumbing, a provider
-  switch in the UI), not a gap that fits alongside the rest.
-- **`.docx` / `.pdf` support** — opening one as extracted text, dropping one into
-  chat, and "Save into original .docx". The Mac path is `/usr/bin/textutil` and
-  PDFKit; neither exists on Windows. Doable with a Rust `zip` + XML strip for
-  `.docx` (round-trip included) and a PDF text-extraction crate. Dropping one into
-  chat currently shows a note explaining the limitation instead of failing silently.
-- macOS-only guards with no counterpart: App Translocation detection, Keychain
-  revalidation on app-activate.
+- The Windows microphone fills a draft one phrase at a time. Wake phrases and
+  spoken replies are still Mac features.
+- Word and PDF attachments provide text for chat. Editing and saving back to
+  the original Word document is still a Mac feature.
+- macOS App Translocation and Keychain revalidation are platform-specific.

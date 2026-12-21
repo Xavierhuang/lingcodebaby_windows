@@ -141,5 +141,23 @@ test("chat, composer and file review", async t => {
     await $(".tab[aria-label=Files]").click();
     assert.match(await $(".cm-content").innerText(), /unsaved draft/);
   });
+  await t.test("a queued follow-up leaves the next draft and attachment alone", async () => {
+    await open("light");
+    await input.fill("First request");
+    await input.press("Enter");
+    await $(".send-btn.stop").waitFor();
+    await input.fill("Follow up");
+    await input.press("Enter");
+    await $(".attach-chip.queued").waitFor();
+    await input.fill("Still drafting");
+    await picker.setInputFiles({name:"later.txt", mimeType:"text/plain", buffer:Buffer.from("Save for later")});
+    const chip = page.getByRole("button", {name:"Remove later.txt"});
+    await chip.waitFor();
+    await $(".msg.user").filter({hasText:"Follow up"}).waitFor();
+    await $(".send-btn:not(.stop)").waitFor();
+    assert.equal(await input.inputValue(), "Still drafting");
+    assert.ok(await chip.isVisible());
+    assert.equal(await $(".msg.user").count(), 3);
+  });
   assert.deepEqual(errors, []);
 });

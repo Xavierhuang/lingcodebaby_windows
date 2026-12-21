@@ -104,9 +104,15 @@
     <li><strong>New window:</strong> <code>Ctrl+N</code>.</li>
   </ul>
 
-  <h2>Chat with Claude</h2>
-  <p>The conversation drives the <code>claude</code> CLI as a subprocess. Each finished turn folds its commands and edits behind one line such as <em>Edited 2 files · Ran 1 command</em>; click it, or turn on <em>Show all steps</em> under the composer, to see them. The Review tab lists every file the agent changed in this chat with its diff. Stop a turn with the Stop button or <code>Ctrl+.</code>.</p>
-  <p>When Claude needs a decision it can ask a multiple-choice question — the app renders each option as a clickable chip.</p>
+  <h2>Chat and attachments</h2>
+  <p>Choose a model under the composer. Click <strong>Copy code</strong> to copy a snippet with its original indentation. Expand the summary of commands and edits or turn on <strong>Show all steps</strong> to see the details. Stop a turn with the Stop button or <code>Ctrl+.</code>.</p>
+  <p>On Windows, click the microphone, confirm <strong>Start dictation</strong>, speak a phrase and pause. Windows may send speech to Microsoft for recognition. Edit the draft before sending. Press <code>Esc</code> to cancel while listening. If unavailable, try <code>Win+H</code> in the composer.</p>
+  <p>Choose <strong>Attach</strong>, paste a screenshot or drop files into the composer. Each file can be up to 15 MiB. LingCodeBaby extracts selectable PDF text (up to 250 pages) and Word (.docx) body text locally. For scans, attach a screenshot instead. Click × to remove a queued file.</p>
+  <p>Sending lets your selected agent read these files. Copies or extracted text remain under <code>.lingcode/attachments</code> in the project. Publish excludes the <code>.lingcode</code> folder.</p>
+
+  <h2>Review the agent’s edits</h2>
+  <p>Changes are already on disk. Open <strong>Review</strong> before sending another prompt or switching chats. Click a filename to open it. <strong>Keep</strong> accepts the current file. <strong>Undo</strong> restores the whole file to its state before the agent’s turn after you confirm. Check the diff for any edits from other programs during the turn.</p>
+  <p>Unsaved drafts and newer disk edits block Undo. Actions are available for eligible existing text files in the latest turn. New files, deleted files and older edits can appear as read-only history.</p>
 
   <h2>Quinny (specification language)</h2>
   <p>Quinny is bundled with LingCodeBaby — no install. It lets the agent write acceptance criteria for correctness-critical logic (pricing, cart math, state machines, validation), then verify the code against them. Not useful for UI/layout tasks.</p>
