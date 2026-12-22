@@ -70,6 +70,7 @@ export const api = {
   revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),
   scaffoldAgentFiles: (folder: string) => invoke<string | null>("scaffold_agent_files", { folder }),
 
+  desktopModels: () => invoke<[string, string][]>("desktop_models"),
   getPrefs: () => invoke<Prefs>("get_prefs"),
   setPrefs: (prefs: Prefs) => invoke<void>("set_prefs", { prefs }),
 

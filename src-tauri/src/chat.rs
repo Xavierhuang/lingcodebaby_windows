@@ -507,6 +507,8 @@ mod model_tests {
         assert_eq!(cli_model_id("fable"), "claude-fable-5");
         assert_eq!(cli_model_id("fable51"), "claude-fable-5-1");
         assert_eq!(cli_model_id("fable52"), "claude-fable-5-2");
+        assert_eq!(cli_model_id("claude-opus-5-6"), "claude-opus-5-6");
+        assert_eq!(cli_model_id("claude-sonnet-5-6"), "claude-sonnet-5-6");
         assert_eq!(cli_model_id("opus55"), "claude-opus-5-5");
         assert_eq!(cli_model_id("opus"), "opus");
         assert_eq!(cli_model_id("deepseek-v4-pro"), "deepseek-v4-pro");
@@ -610,6 +612,8 @@ pub async fn claude_send(
     let mut system_prompt = SYSTEM_PROMPT.to_string();
     if cloud_token.is_some() {
         system_prompt.push_str(CLOUD_BACKEND_HINT);
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&crate::desktop_ai::guidance());
     }
     if quinny_dir.is_some() {
         system_prompt.push_str(QUINNY_HINT);

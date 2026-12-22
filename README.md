@@ -23,6 +23,10 @@ A chat-first workspace, laid out like the Mac app's Simple mode:
 Plus **Deploy to LingCode Cloud** — tars the open folder and ships it to the
 LingCode Cloudflare Workers API.
 
+## Models in 1.8.1
+
+Choose Opus 5.6 or Sonnet 5.6 in the composer or the Claude Model menu. Access uses your Claude account. LingModel stays the default. The app refreshes its signed list of Claude models and Cloud guidance at launch and uses its last verified copy offline.
+
 ## Chat and review in 1.8.0
 
 Replies support inline code, bold text and fenced code blocks. **Copy code**

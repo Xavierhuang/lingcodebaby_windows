@@ -182,7 +182,10 @@ export interface OutcomeGroup { label: string | null; options: OutcomeOption[]; 
 
 /** The Mac OutcomeModelPicker: three outcome tiers with the model named, then "More models". */
 export function outcomeOptions(names: Record<string, string>): OutcomeGroup[] {
-  const tiers: Array<[string, string]> = [["opus55", "Best quality"], ["sonnet", "Fast"], ["haiku", "Cheap"]];
+  const ids = Object.keys(names);
+  const best = ids.find(id => id.startsWith("claude-opus-") || id === "opus55") ?? "opus55";
+  const fast = ids.find(id => id.startsWith("claude-sonnet-")) ?? "sonnet";
+  const tiers: Array<[string, string]> = [[best, "Best quality"], [fast, "Fast"], ["haiku", "Cheap"]];
   const primary: OutcomeOption[] = [];
   if (names.lingmodel) primary.push({ value: "lingmodel", label: names.lingmodel });
   // The user's own endpoint, when saved: they set it up to use it.

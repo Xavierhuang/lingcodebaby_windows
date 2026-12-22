@@ -62,12 +62,24 @@ const panelDivider = el<HTMLElement>(".pane-divider.drag");
 
 // Current Claude model — the composer picker and View → Claude Model agree.
 let currentModel = "lingmodel";
-const MODEL_NAMES: Record<string, string> = {
-  lingmodel: "LingModel", default: "Default", opus: "Opus", opus55: "Opus 5.5", sonnet: "Sonnet",
-  fable52: "Fable 5.2", fable51: "Fable 5.1", fable: "Fable", haiku: "Haiku",
+const LOCAL_MODELS: Record<string, string> = {
+  lingmodel: "LingModel", default: "Default", opus: "Opus", sonnet: "Sonnet",
+  haiku: "Haiku",
   "deepseek-v4-pro": "DeepSeek V4 Pro", "deepseek-v4-flash": "DeepSeek V4 Flash",
   codex: "Codex (ChatGPT)", "codex-api": "Codex (OpenAI API key)",
 };
+
+let modelNames = { ...LOCAL_MODELS, "claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6",
+  opus55: "Opus 5.5", fable52: "Fable 5.2", fable51: "Fable 5.1", fable: "Fable" } as Record<string, string>;
+
+async function loadDesktopCatalog() {
+  try {
+    const pins = await api.desktopModels();
+    if (pins.length) modelNames = { ...LOCAL_MODELS, ...Object.fromEntries(pins) };
+    chat.setModelOptions(modelNames, currentModel);
+    await refreshEndpointRow(false);
+  } catch { /* Web previews without a native host use bundled choices. */ }
+}
 
 const conversations = new ConversationsPane(conversationsEl);
 const chat = new ChatPanel(el(".chat-body"));
@@ -75,14 +87,16 @@ const panel = new PanelPane(panelEl);
 const tree = new FileTree(panel.treeHost);
 const editor = new FilesEditor(panel.editorHost, isDark());
 
-chat.setModelOptions(MODEL_NAMES, currentModel);
+chat.setModelOptions(modelNames, currentModel);
+void listen("desktop-catalog", loadDesktopCatalog).catch(() => {});
+void loadDesktopCatalog();
 
 // The custom endpoint's row exists only while one is saved. endpoint.rs moves
 // prefs.model onto it on Save and off it on Turn Off, so follow prefs here.
 async function refreshEndpointRow(followPrefs: boolean) {
   try {
     const ep = await api.endpointGetConfig();
-    const names = ep.enabled && ep.key_present ? { ...MODEL_NAMES, custom: ep.label } : MODEL_NAMES;
+    const names = ep.enabled && ep.key_present ? { ...modelNames, custom: ep.label } : modelNames;
     if (followPrefs) currentModel = (await api.getPrefs()).model;
     chat.setModelOptions(names, currentModel);
   } catch { /* outside Tauri the static list stands */ }

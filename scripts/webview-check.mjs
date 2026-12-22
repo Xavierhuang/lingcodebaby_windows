@@ -23,7 +23,12 @@ async function run() {
   const passed = [];
   await report("WebView2 loaded. " + navigator.userAgent);
   await waitFor(() => visible(".conv-foot"), "Conversation list did not render");
-  check($(".conv-foot").textContent.trim() === "LingCodeBaby 1.8.0", "Unexpected app version");
+  check($(".conv-foot").textContent.trim() === "LingCodeBaby 1.8.1", "Unexpected app version");
+  const models = [...document.querySelectorAll(".model-select option")];
+  for (const [id, text] of [["claude-opus-5-6", "Opus 5.6"], ["claude-sonnet-5-6", "Sonnet 5.6"]]) {
+    check(models.some(row => row.value === id && row.textContent.includes(text)), "Missing " + text);
+  }
+  passed.push("Opus 5.6 and Sonnet 5.6 in the composer");
   check(visible(".attach-button") && visible(".dictate"), "Missing attachment or dictation button");
   $(".dictate").click();
   check($(".modal-ok")?.textContent === "Start dictation", "Missing microphone consent");

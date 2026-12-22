@@ -1,7 +1,7 @@
-name: Windows 1.8.0 feature checks
+name: Windows 1.8.1 feature checks
 on:
   push:
-    branches: [feature/windows-1.8.0]
+    branches: [feature/windows-1.8.1]
   workflow_dispatch:
 
 permissions:

@@ -192,3 +192,10 @@ test("Codex sits under More models, and a Claude-only chat restarts with a recap
   // panel carries on in a fresh session seeded with the conversation.
   assert.ok(isMissingSession("No conversation found for Codex in this chat (it was with Claude)."));
 });
+
+test("signed model order drives Best quality and Fast alongside existing aliases", () => {
+  const [main, more] = outcomeOptions({ lingmodel: "LingModel", sonnet: "Sonnet",
+    "claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6", opus55: "Opus 5.5" });
+  assert.deepEqual(main.options.map(o => o.value), ["lingmodel", "claude-opus-5-6", "claude-sonnet-5-6"]);
+  assert.deepEqual(more.options.map(o => o.value), ["sonnet", "opus55"]);
+});

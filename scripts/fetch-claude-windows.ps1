@@ -21,7 +21,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$Version = if ($env:CLAUDE_SDK_VERSION) { $env:CLAUDE_SDK_VERSION } else { "0.3.282" }
+$Version = if ($env:CLAUDE_SDK_VERSION) { $env:CLAUDE_SDK_VERSION } else { "0.3.354" }
 $Package = "@anthropic-ai/claude-agent-sdk-win32-$Arch"
 $Root    = Split-Path -Parent $PSScriptRoot
 $OutDir  = Join-Path $Root "src-tauri\binaries\claude"

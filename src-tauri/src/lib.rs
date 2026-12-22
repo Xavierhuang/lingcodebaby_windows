@@ -1,3 +1,4 @@
+mod desktop_ai;
 mod anthropic_key;
 mod chat;
 mod claude_bin;
@@ -25,7 +26,8 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
 struct MenuState {
     thinking: CheckMenuItem<Wry>,
     sounds: CheckMenuItem<Wry>,
-    models: HashMap<String, CheckMenuItem<Wry>>,
+    models: std::sync::Mutex<HashMap<String, CheckMenuItem<Wry>>>,
+    model_menu: Submenu<Wry>,
     appearances: HashMap<String, CheckMenuItem<Wry>>,
     window_count: AtomicUsize,
 }
@@ -35,11 +37,12 @@ struct MenuState {
 pub(crate) fn sync_custom_endpoint_row(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<MenuState>() else { return };
     let prefs = prefs::get_prefs();
-    if let Some(item) = state.models.get(endpoint::TAG) {
+    let models = state.models.lock().unwrap();
+    if let Some(item) = models.get(endpoint::TAG) {
         let _ = item.set_text(endpoint::row_label(&prefs.custom_endpoint_url, &prefs.custom_endpoint_model));
         let _ = item.set_enabled(prefs.use_custom_endpoint);
     }
-    for (key, item) in state.models.iter() {
+    for (key, item) in models.iter() {
         let _ = item.set_checked(*key == prefs.model);
     }
 }
@@ -116,20 +119,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
     let m_lingmodel = mk_model("lingmodel", "LingModel — LingCode account")?;
     let m_default = mk_model("default", "Default (CLI / account)")?;
     let m_opus = mk_model("opus", "Opus — highest quality, highest cost")?;
-    // Explicit Opus 5.5: the bare `opus` alias only reaches 5.5 on Claude Code
-    // 2.1.280+, and older CLIs reject the concrete id as unrecognized_model —
-    // chat.rs turns that into a hint to run `claude update`.
-    let m_opus55 = mk_model("opus55", "Opus 5.5 — newest Opus, needs Claude Code 2.1.280+")?;
     let m_sonnet = mk_model("sonnet", "Sonnet — balanced (recommended)")?;
-    // Fable rows mirror the Mac model list (AppDelegate.setupMenu); chat.rs maps
-    // the aliases to the real `claude-fable-5` / `claude-fable-5-1` ids when it
-    // builds the CLI args. Fable 5.1 needs the user's own `claude` CLI to be
-    // >= 2.1.251 — Baby runs whatever is installed rather than bundling one, so
-    // on an older CLI the API rejects it with claude_code_version_too_old;
-    // chat.rs turns that into a readable hint. Fable 5 has no floor.
-    let m_fable52 = mk_model("fable52", "Fable 5.2 — Claude 5.2, most capable")?;
-    let m_fable51 = mk_model("fable51", "Fable 5.1 — previous Fable")?;
-    let m_fable = mk_model("fable", "Fable — Claude 5, fast")?;
     let m_haiku = mk_model("haiku", "Haiku — fastest, lowest cost")?;
     // DeepSeek rows run the same CLI against DeepSeek's endpoint (deepseek_key).
     let m_deepseek_pro = mk_model(deepseek_key::MENU_ROWS[0].0, deepseek_key::MENU_ROWS[0].1)?;
@@ -153,11 +143,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
             &m_lingmodel,
             &m_default,
             &m_opus,
-            &m_opus55,
             &m_sonnet,
-            &m_fable52,
-            &m_fable51,
-            &m_fable,
             &m_haiku,
             &m_deepseek_pro,
             &m_deepseek_flash,
@@ -252,11 +238,7 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
     models.insert("default".to_string(), m_default);
     models.insert("opus".to_string(), m_opus);
     models.insert("sonnet".to_string(), m_sonnet);
-    models.insert("fable".to_string(), m_fable);
     models.insert("haiku".to_string(), m_haiku);
-    models.insert("opus55".to_string(), m_opus55);
-    models.insert("fable52".to_string(), m_fable52);
-    models.insert("fable51".to_string(), m_fable51);
     models.insert(deepseek_key::MENU_ROWS[0].0.to_string(), m_deepseek_pro);
     models.insert(deepseek_key::MENU_ROWS[1].0.to_string(), m_deepseek_flash);
     models.insert(codex::TAG.to_string(), m_codex);
@@ -270,8 +252,27 @@ fn build_menu(app: &tauri::AppHandle, prefs: &prefs::Prefs) -> tauri::Result<(Me
 
     Ok((
         menu,
-        MenuState { thinking, sounds, models, appearances, window_count: AtomicUsize::new(0) },
+        MenuState { thinking, sounds, models: std::sync::Mutex::new(models), model_menu, appearances, window_count: AtomicUsize::new(0) },
     ))
+}
+
+// Keep the native menu and composer on the same verified catalog. Preserve
+// local routes (account, CLI aliases, Codex, and custom endpoint) on refresh.
+fn update_pins(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let state = app.state::<MenuState>();
+    let mut models = state.models.lock().unwrap();
+    let old: Vec<_> = models.keys().filter(|k| k.starts_with("claude-")
+        || matches!(k.as_str(), "fable" | "fable51" | "fable52" | "opus55")).cloned().collect();
+    for key in old {
+        if let Some(item) = models.remove(&key) { state.model_menu.remove(&item)?; }
+    }
+    let selected = prefs::get_prefs().model;
+    for (i, (key, label)) in desktop_ai::desktop_models().into_iter().enumerate() {
+        let item = CheckMenuItem::with_id(app, format!("model:{key}"), label, true, selected == key, None::<&str>)?;
+        state.model_menu.insert(&item, 2 + i)?;
+        models.insert(key, item);
+    }
+    Ok(())
 }
 
 /// Deliver a menu command only to the currently focused window, so menu actions
@@ -318,6 +319,17 @@ pub fn run() {
             let (menu, menu_state) = build_menu(app.handle(), &prefs)?;
             app.set_menu(menu)?;
             app.manage(menu_state);
+            update_pins(app.handle())?;
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if desktop_ai::refresh().await.is_some() {
+                    let app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let _ = update_pins(&app);
+                        let _ = app.emit("desktop-catalog", ());
+                    });
+                }
+            });
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -326,7 +338,7 @@ pub fn run() {
 
             if let Some(model) = id.strip_prefix("model:") {
                 // Radio behaviour: check the chosen model, uncheck the rest.
-                for (key, item) in state.models.iter() {
+                for (key, item) in state.models.lock().unwrap().iter() {
                     let _ = item.set_checked(key == model);
                 }
                 emit_focused(app, format!("model:{model}"));
@@ -381,6 +393,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_ai::desktop_models,
             voice::voice_input,
             voice::voice_cancel,
             review::review_begin,
