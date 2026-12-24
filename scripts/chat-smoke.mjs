@@ -52,6 +52,38 @@ test("chat, composer and file review", async t => {
     await $(".review-count").waitFor();
   };
   await open("light");
+  await t.test("streaming bursts batch scroll updates, without pulling a reader down", async () => {
+    const result = await page.evaluate(async () => {
+      const { ChatPanel } = await import("/src/chat.ts");
+      const root = document.createElement("div");
+      root.style.cssText = "position:fixed;left:-10000px;top:0;width:480px;height:400px;display:flex;flex-direction:column";
+      document.body.appendChild(root);
+      try {
+        const panel = new ChatPanel(root);
+        const scroll = root.querySelector(".chat-scroll");
+        let top = 0, writes = 0;
+        Object.defineProperty(scroll, "scrollTop", {
+          configurable: true, get: () => top, set: value => { top = value; writes++; },
+        });
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        for (let i = 0; i < 8; i++) panel.streamDelta("chunk ");
+        const immediate = writes;
+        await settle();
+        const batched = writes;
+        writes = 0;
+        panel.streamDelta("next");
+        top = top === 0 ? 40 : 0; // simulate a scroll before its DOM scroll event is delivered
+        await settle();
+        const manual = writes;
+        writes = 0;
+        panel.streamDelta("pending");
+        panel.resetTranscript();
+        await settle();
+        return { immediate, batched, manual, reset: writes };
+      } finally { root.remove(); }
+    });
+    assert.deepEqual(result, { immediate: 0, batched: 1, manual: 0, reset: 0 });
+  });
   await t.test("consent, cancellation, insertion and new chat during dictation", async () => {
     await input.fill("Please");
     await mic.click();

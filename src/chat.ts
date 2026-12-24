@@ -97,6 +97,7 @@ export class ChatPanel {
   /** Follow new output only while the reader is at the bottom; scrolling up
    *  to read earlier steps stops the follow until they come back down. */
   private pinned = true;
+  private followFrame: number | null = null;
   private dotsTimer: number | null = null;
   private thinkingLine: HTMLElement | null = null;
   private thinkStart = 0;
@@ -324,10 +325,25 @@ export class ChatPanel {
 
   /** Keep the newest output in view, unless the reader scrolled up. */
   private followEnd() {
-    if (this.pinned) this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
+    if (!this.pinned || this.followFrame !== null) return;
+    const origin = this.scrollEl.scrollTop;
+    this.followFrame = requestAnimationFrame(() => {
+      this.followFrame = null;
+      // A scroll event can be delivered after the DOM has already moved.
+      // Never yank the reader down in that gap.
+      if (Math.abs(this.scrollEl.scrollTop - origin) > 1) return;
+      this.scrollToEnd();
+    });
+  }
+
+  private cancelFollowEnd() {
+    if (this.followFrame === null) return;
+    cancelAnimationFrame(this.followFrame);
+    this.followFrame = null;
   }
 
   private scrollToEnd() {
+    this.cancelFollowEnd();
     this.pinned = true;
     this.jumpBtn.hidden = true;
     this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
@@ -368,6 +384,7 @@ export class ChatPanel {
   hasQuestion() { return !!this.pendingQuestion; }
 
   private resetTranscript() {
+    this.cancelFollowEnd();
     this.context++;
     this.currentReview = [];
     this.dictation.cancel();
